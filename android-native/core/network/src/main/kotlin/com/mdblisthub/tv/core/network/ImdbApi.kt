@@ -19,6 +19,12 @@ import retrofit2.http.POST
  *
  * The headers are not decoration. This endpoint answers for imdb.com, so a
  * request that does not look like it came from there is rejected.
+ *
+ * `x-imdb-client-name` in particular: since late 2026 IMDb's CloudFront
+ * answers `403 Request blocked` to any GraphQL POST without it, whatever the
+ * User-Agent or Referer. Missing it doesn't crash anything — the lookup just
+ * fails and every title falls back to its still backdrop, which is how the
+ * autotrailer went quiet without an error anyone could see.
  */
 interface ImdbApi {
 
@@ -26,6 +32,7 @@ interface ImdbApi {
         "Referer: https://www.imdb.com/",
         "Origin: https://www.imdb.com",
         "Accept-Language: en-US,en",
+        "x-imdb-client-name: imdb-web-next-localized",
     )
     @POST("/")
     suspend fun latestTrailerId(@Body body: ImdbGraphqlRequest): ImdbTrailerIdResponse
@@ -34,6 +41,7 @@ interface ImdbApi {
         "Referer: https://www.imdb.com/",
         "Origin: https://www.imdb.com",
         "Accept-Language: en-US,en",
+        "x-imdb-client-name: imdb-web-next-localized",
     )
     @POST("/")
     suspend fun playbackUrls(@Body body: ImdbGraphqlRequest): ImdbPlaybackResponse
