@@ -127,8 +127,20 @@ class RecommendationsSpotlightTest {
     }
 
     @Test
-    fun `nothing is featured for an account with no history`() = runBlocking {
+    fun `empty history yields no personalized picks`() = runBlocking {
         assertTrue(buildSpotlight(emptyList(), recommendations).isEmpty())
+    }
+
+    @Test
+    fun `personalized and popular picks ignore TMDB ratings and vote counts`() = runBlocking {
+        val movie = recommendation(unseen).copy(voteAverage = 4.0, voteCount = 2)
+        val watched = listOf(MediaType.MOVIE to lastNight)
+
+        val personalized = buildSpotlight(watched) { _, _ -> listOf(movie) }
+        val popular = buildTmdbFallbackSpotlight(listOf(movie))
+
+        assertEquals(listOf(unseen), personalized.map { it.tmdbId })
+        assertEquals(listOf(unseen), popular.map { it.tmdbId })
     }
 
     /**

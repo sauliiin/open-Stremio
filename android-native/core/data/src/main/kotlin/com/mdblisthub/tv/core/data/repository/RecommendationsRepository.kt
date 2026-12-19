@@ -55,38 +55,9 @@ class RecommendationsRepository(
     /**
      * "Destaques" — what the home hero rotates through.
      *
-     * The same seeds as [becauseYouWatched], collapsed into one pool instead
-     * of one row per seed, because a hero shows *titles*, not shelves: which
-     * of the five watches produced a given pick is not information the hero
-     * has anywhere to put, and grouping by it would only make the rotation
-     * lopsided towards whichever seed happened to return the most results.
-     *
-     * Two filters, in the order they cost: unwatched, and worth featuring.
-     * The second is the reason [TmdbSearchResultDto.voteCount] exists:
-     * [MIN_SPOTLIGHT_SCORE] is a threshold on an *average*, and an average of
-     * three votes is not one. Without a floor under it a 9.0 that four people
-     * agreed on is indistinguishable here from a 9.0 that four thousand did,
-     * and the hero would present the first as a destaque.
-     *
-     * There used to be a third, ahead of both: films only. It cost more than
-     * it looked like it did — every series TMDB suggested was discarded, so a
-     * viewer who mostly watches series was shown a hero built from whatever
-     * films happened to sit further back in their history. The hero has no
-     * trouble presenting a série — it reads its type from the item like every
-     * other screen — so the rule was removing the recommendation rather than
-     * the wrong artwork.
-     *
-     * A backdrop is required, not preferred. The hero is a full-bleed
-     * landscape panel under a Ken Burns pan; a portrait poster stretched to
-     * cover it does not read as artwork, it reads as a bug.
-     *
-     * Everything that survives is returned. There was a cut here — the
-     * twelve best by score — and it was the wrong shape for what the hero
-     * is: a rotation, not a chart. A cut only earns its place when showing
-     * the rest would cost something, and the rest arrived in the same five
-     * responses, cost nothing more to keep, and are the same recommendations
-     * by the same rules. What the cut actually did was decide that thirty of
-     * them were never worth seeing.
+     * Combines unwatched movies and shows from the same seeds as [becauseYouWatched].
+     * An empty selection falls back to popular TMDB movies. HomeViewModel
+     * applies the IMDb rating thresholds when choosing a title from either pool.
      */
     suspend fun spotlight(): List<MediaItem> {
         val key = session.currentKey()
@@ -295,11 +266,9 @@ internal suspend fun buildSpotlight(
     return spotlightFrom(watched.take(SEED_ROWS), alreadyWatched, recommendationsFor)
 }
 
-/** Quality-filtered global TMDB picks for guests or accounts without usable history. */
+/** Popular TMDB movies for guests or accounts without eligible recommendations. */
 internal fun buildTmdbFallbackSpotlight(results: List<TmdbSearchResultDto>): List<MediaItem> =
     results
-        .filter { it.voteAverage > MIN_SPOTLIGHT_SCORE }
-        .filter { it.voteCount >= MIN_SPOTLIGHT_VOTES }
         .filter { !it.backdropPath.isNullOrBlank() && !it.posterPath.isNullOrBlank() }
         .map { it.toMediaItem(MediaType.MOVIE) }
         .filter { it.type == MediaType.MOVIE }
@@ -326,8 +295,6 @@ private suspend fun spotlightFrom(
             val (seedType, results) = deferred.await()
             results.map { seedType to it }
         }
-        .filter { (_, result) -> result.voteAverage > MIN_SPOTLIGHT_SCORE }
-        .filter { (_, result) -> result.voteCount >= MIN_SPOTLIGHT_VOTES }
         .filter { (_, result) ->
             !result.backdropPath.isNullOrBlank() && !result.posterPath.isNullOrBlank()
         }
@@ -429,13 +396,3 @@ private const val MIN_ROW_SIZE = 4
  * comes back out of them is held to the present.
  */
 private const val MIN_SPOTLIGHT_YEAR = 2016
-
-/** "Nota superior a 6", on TMDB's own 0-10 scale. */
-private const val MIN_SPOTLIGHT_SCORE = 6.0
-
-/**
- * Votes a title needs before its average is allowed to mean anything here.
- * Low on purpose — this is a floor under noise, not a popularity gate, and a
- * genuinely obscure film with a real audience clears it comfortably.
- */
-private const val MIN_SPOTLIGHT_VOTES = 50
