@@ -65,6 +65,7 @@
     <string name="color_blue">Azul</string>
     <string name="color_black">Preto</string>
     <string name="settings_section_player">Reprodutor</string>
+    <string name="settings_always_decode_dts_hd">Sempre converter DTS-HD para PCM</string>
     <string name="settings_audio_preferred_lang">Faixa de Áudio Preferida</string>
     <string name="settings_auto_play_next_episode">Reproduzir próximo episódio automaticamente</string>
     <string name="settings_skip_segments">Mostrar botão Pular abertura</string>

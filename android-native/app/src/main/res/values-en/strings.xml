@@ -65,6 +65,7 @@
     <string name="color_blue">Blue</string>
     <string name="color_black">Black</string>
     <string name="settings_section_player">Player</string>
+    <string name="settings_always_decode_dts_hd">Always convert DTS-HD to PCM</string>
     <string name="settings_audio_preferred_lang">Preferred Audio Track</string>
     <string name="settings_auto_play_next_episode">Play next episode automatically</string>
     <string name="settings_skip_segments">Show Skip Intro button</string>

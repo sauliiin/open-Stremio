@@ -146,6 +146,7 @@ data class SettingsUiState(
     val subtitleBackgroundEnabled: Boolean = false,
     val subtitleBackgroundOpacity: Int = 40,
     val audioLanguage: String = "en",
+    val alwaysDecodeDtsHd: Boolean = false,
     val autoPlayNextEpisode: Boolean = false,
     val skipSegmentsEnabled: Boolean = true,
     val libraryProvider: LibraryProvider = LibraryProvider.MDBLIST,
@@ -203,6 +204,9 @@ class SettingsViewModel(private val graph: DataGraph) : ViewModel() {
                 }
                 .combine(graph.uiPreferences.audioLanguage) { partial, audioLang ->
                     partial.copy(audioLanguage = audioLang)
+                }
+                .combine(graph.uiPreferences.alwaysDecodeDtsHd) { partial, enabled ->
+                    partial.copy(alwaysDecodeDtsHd = enabled)
                 }
                 .combine(graph.uiPreferences.autoPlayNextEpisode) { partial, enabled ->
                     partial.copy(autoPlayNextEpisode = enabled)
@@ -401,6 +405,9 @@ class SettingsViewModel(private val graph: DataGraph) : ViewModel() {
         viewModelScope.launch { graph.uiPreferences.saveSubtitleBackgroundOpacity(clamped) }
     }
     fun setAudioLanguage(lang: String) = viewModelScope.launch { graph.uiPreferences.saveAudioLanguage(lang) }
+    fun toggleAlwaysDecodeDtsHd() = viewModelScope.launch {
+        graph.uiPreferences.saveAlwaysDecodeDtsHd(!_state.value.alwaysDecodeDtsHd)
+    }
     fun toggleAutoPlayNextEpisode() = viewModelScope.launch {
         graph.uiPreferences.saveAutoPlayNextEpisode(!_state.value.autoPlayNextEpisode)
     }
@@ -650,6 +657,7 @@ fun SettingsScreen(
                             SettingsSection.PLAYER -> PlayerSettingsContent(
                                 state = state,
                                 onOpenLanguage = { audioPickerOpen = true },
+                                onToggleAlwaysDecodeDtsHd = viewModel::toggleAlwaysDecodeDtsHd,
                                 onToggleAutoPlayNextEpisode = viewModel::toggleAutoPlayNextEpisode,
                                 onToggleSkipSegments = viewModel::toggleSkipSegments,
                             )
@@ -1254,6 +1262,7 @@ private fun SubtitleColorOption(
 private fun PlayerSettingsContent(
     state: SettingsUiState,
     onOpenLanguage: () -> Unit,
+    onToggleAlwaysDecodeDtsHd: () -> Unit,
     onToggleAutoPlayNextEpisode: () -> Unit,
     onToggleSkipSegments: () -> Unit,
 ) {
@@ -1272,6 +1281,11 @@ private fun PlayerSettingsContent(
                     label = stringResource(R.string.settings_skip_segments),
                     enabled = state.skipSegmentsEnabled,
                     onToggle = onToggleSkipSegments,
+                )
+                ToggleSettingsRow(
+                    label = stringResource(R.string.settings_always_decode_dts_hd),
+                    enabled = state.alwaysDecodeDtsHd,
+                    onToggle = onToggleAlwaysDecodeDtsHd,
                 )
                 SettingsRow(label = stringResource(R.string.settings_audio_preferred_lang)) {
                     val currentName = ALL_LANGUAGES.find { it.first == state.audioLanguage }?.second ?: state.audioLanguage

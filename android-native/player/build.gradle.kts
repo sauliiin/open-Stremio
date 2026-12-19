@@ -36,16 +36,11 @@ dependencies {
     implementation(libs.media3.datasource.okhttp)
     implementation(libs.media3.database)
 
-    // Software audio decoding for DTS/TrueHD/E-AC3 — formats most Android
-    // boxes have no hardware decoder for, and which show up constantly as the
-    // Portuguese track on a remux. media3's own `decoder_ffmpeg` module is
-    // never published to Maven (the FFmpeg binaries it wraps are GPL/LGPL and
-    // Google won't ship them from its own repository — see the module's
-    // README), so this is a locally built AAR rather than a version catalog
-    // entry. `DefaultRenderersFactory.setExtensionRendererMode(..._ON)` in
-    // `PlaybackController` finds `FfmpegAudioRenderer` here by reflection;
-    // deleting the file makes that call inert rather than breaking the build.
-    compileOnly(files("libs/media3-decoder-ffmpeg-1.11.0.aar"))
+    // The app packages this AAR. Device tests run in a separate APK and
+    // need the same native decoders to test DTS-HD playback.
+    val ffmpeg = files("libs/media3-decoder-ffmpeg-1.11.0.aar")
+    compileOnly(ffmpeg)
+    androidTestImplementation(ffmpeg)
 
     // `api`, not `implementation`: `PlaybackController` takes a `Call.Factory`
     // so the app can hand it the client whose connection pool the mirror probe

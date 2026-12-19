@@ -278,6 +278,14 @@ class UiPreferencesStore(context: Context) {
         store.edit { it[KEY_AUDIO_LANGUAGE] = lang }
     }
 
+    val alwaysDecodeDtsHd: Flow<Boolean> = store.data.map { prefs ->
+        prefs[KEY_ALWAYS_DECODE_DTS_HD] ?: false
+    }
+
+    suspend fun saveAlwaysDecodeDtsHd(enabled: Boolean) {
+        store.edit { it[KEY_ALWAYS_DECODE_DTS_HD] = enabled }
+    }
+
     /** Opt-in handoff from an episode's credits to the following episode. */
     val autoPlayNextEpisode: Flow<Boolean> = store.data.map { prefs ->
         prefs[KEY_AUTO_PLAY_NEXT_EPISODE] ?: false
@@ -412,6 +420,7 @@ class UiPreferencesStore(context: Context) {
         val KEY_SUBTITLE_TEXT_OPACITY = intPreferencesKey("subtitle_text_opacity")
         val KEY_SUBTITLE_BACKGROUND_ENABLED = booleanPreferencesKey("subtitle_background_enabled")
         val KEY_SUBTITLE_BACKGROUND_OPACITY = intPreferencesKey("subtitle_background_opacity")
+        val KEY_ALWAYS_DECODE_DTS_HD = booleanPreferencesKey("always_decode_dts_hd")
         val KEY_AUDIO_LANGUAGE = stringPreferencesKey("audio_language")
         val KEY_AUTO_PLAY_NEXT_EPISODE = booleanPreferencesKey("auto_play_next_episode")
         val KEY_SKIP_SEGMENTS_ENABLED = booleanPreferencesKey("skip_segments_enabled")

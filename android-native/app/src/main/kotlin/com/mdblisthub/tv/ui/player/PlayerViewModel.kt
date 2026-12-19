@@ -370,6 +370,7 @@ class PlayerViewModel(
             resumeAt,
             runtimeMinutes,
             selectManually = manualSelect,
+            alwaysDecodeDtsHd = graph.uiPreferences.alwaysDecodeDtsHd.first(),
             hint = hint,
         )
 

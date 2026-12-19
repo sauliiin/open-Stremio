@@ -19,7 +19,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -189,26 +188,8 @@ class PlaybackController(
             )
         }
 
-    val player: ExoPlayer = ExoPlayer.Builder(
-        context.applicationContext,
-        // Without the fallback, a decoder that fails to *initialise* — routine
-        // on cheap boxes for some HEVC and MKV profiles — surfaces as a
-        // playback error, and the cascade throws away a link that the
-        // secondary decoder would have played perfectly.
-        DefaultRenderersFactory(context.applicationContext)
-            .setEnableDecoderFallback(true)
-            // Software audio decoding for the formats Android itself often has
-            // no decoder for — DTS above all, then TrueHD and E-AC3, which is
-            // what a Portuguese dub on a remux is usually encoded in.
-            //
-            // `_ON`, never `_PREFER`: extension renderers go *after* the
-            // MediaCodec ones, so hardware decoding and HDMI passthrough to a
-            // receiver both keep winning when they are available. FFmpeg is
-            // reached only where the alternative was silence. The renderer is
-            // found by name through reflection, so this line is inert if the
-            // `lib-decoder-ffmpeg` AAR is ever dropped from the build.
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON),
-    )
+    private val renderersFactory = PlaybackRenderersFactory(appContext)
+    val player: ExoPlayer = ExoPlayer.Builder(appContext, renderersFactory)
         .setMediaSourceFactory(mediaSourceFactory)
         // The whole reason this app moved off mpv. mpv buffers by byte count,
         // which on a mirror that trickles is a fixed and often far-too-small
@@ -516,8 +497,10 @@ class PlaybackController(
         selectManually: Boolean = false,
         /** What this app remembers about the last time it played this title. */
         hint: PlaybackHint? = null,
+        alwaysDecodeDtsHd: Boolean = false,
     ) {
         stopInternal()
+        renderersFactory.alwaysDecodeDtsHd = alwaysDecodeDtsHd
         subtitleTrack = null
 
         queue = mutableListOf()

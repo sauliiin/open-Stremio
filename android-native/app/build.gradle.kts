@@ -31,8 +31,8 @@ android {
         applicationId = "mdblist_hub.apk.S84"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 72
-        versionName = "1.1.43"
+        versionCode = 73
+        versionName = "1.1.44"
 
         // Credentials live outside version control. They are still public to
         // anyone reverse-engineering a client APK, so quota-bearing services
