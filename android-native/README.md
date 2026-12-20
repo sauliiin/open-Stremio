@@ -103,18 +103,20 @@ Se a cascata fosse visível seria só uma versão mais lenta de um seletor.
 O app web tem o mesmo comportamento, em
 [`features/player`](../../mdblist-hub/src/app/features/player/player.ts).
 
-## DTS-HD no Fire TV
+## DTS-HD sem som
 
 Em **Configurações → Reprodutor**, ative **Sempre converter DTS-HD para PCM**
-se o áudio ficar mudo mesmo quando a saída HDMI anuncia suporte a DTS-HD.
-A preferência fica salva no aparelho e vale a partir da próxima reprodução.
-O player decodifica a própria faixa de áudio, mesmo que seja a única no vídeo.
-O FFmpeg está disponível quando o Android não tem um decodificador.
+se o áudio ficar mudo mesmo quando a saída HDMI anuncia suporte a DTS-HD
+(pode acontecer, por exemplo, com TV e soundbar ligadas por ARC). O app não consegue
+detectar esse caso sozinho, por isso a escolha é manual e vale em qualquer
+aparelho. A preferência fica salva e vale a partir da próxima reprodução.
+O player decodifica a própria faixa de áudio, mesmo que seja a única no vídeo;
+o FFmpeg entra quando o Android não tem um decodificador.
 
-Com a opção desligada (padrão), o player mantém o envio direto para saídas
-compatíveis com DTS-HD. No Fire TV, se a saída aceita apenas DTS comum ou PCM,
-o player ainda pode decodificar o áudio para PCM. A quantidade de canais
-ouvidos depende da saída.
+Com a opção desligada (padrão), vale o comportamento do Media3: envio direto
+quando a saída aceita DTS-HD, só o núcleo DTS quando aceita apenas DTS comum,
+e decodificação para PCM quando não aceita nenhum dos dois. A quantidade de
+canais ouvidos depende da saída.
 
 ---
 

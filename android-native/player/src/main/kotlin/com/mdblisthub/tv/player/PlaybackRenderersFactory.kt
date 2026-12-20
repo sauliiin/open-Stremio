@@ -30,20 +30,19 @@ internal class PlaybackRenderersFactory(context: Context) : DefaultRenderersFact
     ): AudioSink? {
         val sink = super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParameters)
             ?: return null
-        val isFireTv = context.packageManager.hasSystemFeature("amazon.hardware.fire_tv")
-        return DtsHdAudioSink(sink, isFireTv) { alwaysDecodeDtsHd }
+        return DtsHdAudioSink(sink) { alwaysDecodeDtsHd }
     }
 }
 
 /**
- * Media3 accepts DTS-HD passthrough even on a DTS-only output by falling back
- * to the lossy core. On Fire TV, decode the full track to PCM in that case.
- * Query the current output each time so an HDMI route change is respected.
+ * Some HDMI chains advertise DTS-HD and then stay silent, which the app cannot
+ * detect. With the user's "always convert" setting on, report DTS-HD as
+ * unsupported so the track is decoded to PCM instead of passed through.
+ * Otherwise, and for every other format, keep Media3's default.
  */
 @OptIn(UnstableApi::class)
 internal class DtsHdAudioSink(
     sink: AudioSink,
-    private val isFireTv: Boolean,
     private val alwaysDecode: () -> Boolean,
 ) : ForwardingAudioSink(sink) {
     override fun supportsFormat(format: Format): Boolean =
@@ -54,7 +53,7 @@ internal class DtsHdAudioSink(
         if (support != AudioSink.SINK_FORMAT_UNSUPPORTED &&
             format.sampleMimeType == MimeTypes.AUDIO_DTS_HD &&
             format.cryptoType == C.CRYPTO_TYPE_NONE &&
-            (alwaysDecode() || (isFireTv && audioCapabilities?.supportsEncoding(C.ENCODING_DTS_HD) != true)) &&
+            alwaysDecode() &&
             FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_DTS_HD)
         ) {
             return AudioSink.SINK_FORMAT_UNSUPPORTED

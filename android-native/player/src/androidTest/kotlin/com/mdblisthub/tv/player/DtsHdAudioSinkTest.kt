@@ -31,10 +31,13 @@ class DtsHdAudioSinkTest {
         .build()
 
     @Test
-    fun dtsOnlyOutputUsesDecoderForHdButKeepsRegularDts() {
+    fun dtsOnlyOutputKeepsMedia3DefaultUnlessEnabled() {
         val output = output(C.ENCODING_PCM_16BIT, C.ENCODING_DTS)
-        assertTrue(output.supportsFormat(dtsHd)) // Media3 would send the core.
-        val sink = DtsHdAudioSink(output, isFireTv = true) { false }
+        assertTrue(output.supportsFormat(dtsHd)) // Media3 sends the core.
+        var alwaysDecode = false
+        val sink = DtsHdAudioSink(output) { alwaysDecode }
+        assertTrue(sink.supportsFormat(dtsHd))
+        alwaysDecode = true
         assertFalse(sink.supportsFormat(dtsHd))
         assertEquals(AudioSink.SINK_FORMAT_UNSUPPORTED, sink.getFormatSupport(dtsHd))
         assertTrue(sink.supportsFormat(dtsHd.buildUpon().setSampleMimeType(MimeTypes.AUDIO_DTS).build()))
@@ -49,7 +52,7 @@ class DtsHdAudioSinkTest {
     fun preferenceOverridesHdPassthroughOnlyForDtsHd() {
         val output = output(C.ENCODING_PCM_16BIT, C.ENCODING_DTS, C.ENCODING_DTS_HD, C.ENCODING_AC3)
         var alwaysDecode = false
-        val sink = DtsHdAudioSink(output, isFireTv = true) { alwaysDecode }
+        val sink = DtsHdAudioSink(output) { alwaysDecode }
         assertTrue(sink.supportsFormat(dtsHd))
         alwaysDecode = true
         assertFalse(sink.supportsFormat(dtsHd))
@@ -60,15 +63,8 @@ class DtsHdAudioSinkTest {
     }
 
     @Test
-    fun otherDevicesKeepTheDefaultUnlessEnabled() {
-        val output = output(C.ENCODING_PCM_16BIT, C.ENCODING_DTS)
-        assertTrue(DtsHdAudioSink(output, isFireTv = false) { false }.supportsFormat(dtsHd))
-        assertFalse(DtsHdAudioSink(output, isFireTv = false) { true }.supportsFormat(dtsHd))
-    }
-
-    @Test
     fun pcmOnlyOutputAcceptsDecodedAudio() {
-        val sink = DtsHdAudioSink(output(C.ENCODING_PCM_16BIT), isFireTv = true) { false }
+        val sink = DtsHdAudioSink(output(C.ENCODING_PCM_16BIT)) { false }
         assertFalse(sink.supportsFormat(dtsHd))
         assertTrue(
             sink.supportsFormat(
