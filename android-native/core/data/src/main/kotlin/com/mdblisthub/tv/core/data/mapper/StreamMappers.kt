@@ -270,11 +270,29 @@ fun WyzieItemDto.toOption(index: Int, normalizedLang: String): SubtitleOption? {
 /**
  * OpenSubtitles mirrors hand the same file back under several ids, so the URL
  * is the only identity worth trusting.
+ *
+ * The reverse happens too: Wyzie can return different files under one id,
+ * so two options that survive the URL check can still share a
+ * [SubtitleOption.key]. The picker
+ * uses that key for its LazyColumn items, and Compose throws on a repeated
+ * key the moment both rows are laid out — scrolling down the subtitle list
+ * crashed the app. A repeated key gets a numeric suffix here, so every key
+ * leaving this function is unique.
  */
 fun List<SubtitleOption>.rankSubtitles(): List<SubtitleOption> {
-    val seen = mutableSetOf<String>()
+    val seenUrls = mutableSetOf<String>()
+    val usedKeys = mutableSetOf<String>()
     return this
-        .filter { it.url.isNotBlank() && seen.add(it.url) }
+        .filter { it.url.isNotBlank() && seenUrls.add(it.url) }
+        .map { option ->
+            if (usedKeys.add(option.key)) {
+                option
+            } else {
+                var n = 2
+                while (!usedKeys.add("${option.key}~$n")) n++
+                option.copy(key = "${option.key}~$n")
+            }
+        }
         .sortedWith(compareBy({ Languages.rank(it.lang) }, { it.label }))
 }
 
