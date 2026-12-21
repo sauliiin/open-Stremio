@@ -1649,7 +1649,7 @@ fun HomeScreen(
                                 onItemClick = onOpenTitle,
                                 onItemLongClick = { optionTarget = HomeOptionTarget(it) },
                                 onItemFocused = trackFocus,
-                                onReachedEnd = { viewModel.loadMore(list.id) },
+                                onLoadMore = { loadedCount -> viewModel.loadMore(list.id, loadedCount) },
                                 isWatched = { _, item -> watchedIds.contains(item.tmdbId) },
                                 requestInitialFocus = requestInitialFocus,
                                 onInitialFocusHandled = onInitialNormalFocusHandled,
@@ -1999,7 +1999,7 @@ private fun ListRow(
     onItemLongClick: (MediaItem) -> Unit,
     onItemFocused: (MediaItem) -> Unit,
     isWatched: ((Int, MediaItem) -> Boolean)? = null,
-    onReachedEnd: () -> Unit,
+    onLoadMore: (loadedCount: Int) -> Unit,
     requestInitialFocus: Boolean = false,
     onInitialFocusHandled: () -> Unit = {},
     rowFocusRequester: FocusRequester? = null,
@@ -2028,9 +2028,13 @@ private fun ListRow(
         onDelete = onDelete,
         onItemClick = onItemClick,
         onItemLongClickIndexed = { _, item -> onItemLongClick(item) },
-        onItemFocused = onItemFocused,
+        onItemFocusedIndexed = { index, item ->
+            onItemFocused(item)
+            if (shouldPrefetchListPage(index, items.size, list.itemCount)) {
+                onLoadMore(items.size)
+            }
+        },
         isWatched = isWatched,
-        onReachedEnd = onReachedEnd,
         requestInitialFocus = requestInitialFocus,
         onInitialFocusHandled = onInitialFocusHandled,
         rowFocusRequester = rowFocusRequester,

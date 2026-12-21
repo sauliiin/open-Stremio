@@ -17,6 +17,9 @@ interface ListDao {
     @Query("SELECT * FROM lists WHERE id = :id")
     fun observeList(id: Long): Flow<ListEntity?>
 
+    @Query("SELECT * FROM lists WHERE id = :id")
+    suspend fun list(id: Long): ListEntity?
+
     @Query("SELECT * FROM lists ORDER BY position ASC")
     suspend fun lists(): List<ListEntity>
 

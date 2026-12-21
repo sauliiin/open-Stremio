@@ -15,8 +15,10 @@ import com.mdblisthub.tv.core.network.MdblistApi
 import com.mdblisthub.tv.core.network.dto.FirebaseListPreferenceDto
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The home screen's rows.
@@ -33,6 +35,9 @@ class ListsRepository(
 ) {
     private val listDao = database.listDao()
     private val mediaDao = database.mediaDao()
+    private val itemLocks = ConcurrentHashMap<Long, Mutex>()
+
+    private fun itemLock(listId: Long): Mutex = itemLocks.computeIfAbsent(listId) { Mutex() }
 
     fun observeLists(): Flow<List<MediaList>> =
         combine(listDao.observeLists(), session.deletedListIds) { rows, deletedIds ->
@@ -185,52 +190,62 @@ class ListsRepository(
      * title removed upstream must disappear — an upsert can only ever add.
      */
     suspend fun refreshItems(listId: Long, force: Boolean = false): Result<Unit> = runCatching {
-        val key = session.currentKey()
-        if (key.isBlank()) return@runCatching
+        itemLock(listId).withLock {
+            val key = session.currentKey()
+            if (key.isBlank()) return@withLock
 
-        val cached = listDao.observeList(listId).first()
-        if (!force && cached != null && listDao.itemCount(listId) > 0 &&
-            !CachePolicy.isStale(cached.itemsFetchedAt, CachePolicy.LIST_ITEMS_MS)
-        ) return@runCatching
+            val cached = listDao.list(listId)
+            if (!force && cached != null && listDao.itemCount(listId) > 0 &&
+                !CachePolicy.isStale(cached.itemsFetchedAt, CachePolicy.LIST_ITEMS_MS)
+            ) return@withLock
 
-        val now = System.currentTimeMillis()
-        val items = api.listItems(listId, key, PAGE_SIZE, 0, unified = true, append = APPEND)
+            val now = System.currentTimeMillis()
+            val items = api.listItems(listId, key, PAGE_SIZE, 0, unified = true, append = APPEND)
+            if (session.currentKey() != key) return@withLock
+            val rows = items.map { it.toEntity(now) }
 
-        database.withTransaction {
-            mediaDao.upsert(items.map { it.toEntity(now) })
-            listDao.replaceItems(
-                listId,
-                items.mapIndexed { index, dto ->
-                    val entity = dto.toEntity(now)
-                    ListItemEntity(listId, entity.tmdbId, entity.type, index)
-                },
-            )
-            listDao.updateItemsFetchedAt(listId, now)
+            database.withTransaction {
+                if (listDao.list(listId) == null) return@withTransaction
+                mediaDao.upsert(rows)
+                listDao.replaceItems(
+                    listId,
+                    rows.mapIndexed { index, row -> ListItemEntity(listId, row.tmdbId, row.type, index) },
+                )
+                listDao.updateItemsFetchedAt(listId, now)
+            }
         }
     }
 
-    /** Appends the next page, for a row scrolled to its end. Answers how many. */
-    suspend fun loadMore(listId: Long): Result<Int> = runCatching {
-        val key = session.currentKey()
-        if (key.isBlank()) return@runCatching 0
+    enum class PageResult { APPENDED, EXHAUSTED, STALE }
 
-        val offset = listDao.itemCount(listId)
-        val now = System.currentTimeMillis()
-        val items = api.listItems(listId, key, PAGE_SIZE, offset, unified = true, append = APPEND)
-        if (items.isEmpty()) return@runCatching 0
+    /** Only append to the page that was visible when the request was queued. */
+    suspend fun loadMore(listId: Long, loadedCount: Int): Result<PageResult> = runCatching {
+        itemLock(listId).withLock {
+            val key = session.currentKey()
+            if (key.isBlank() || loadedCount <= 0 || listDao.itemCount(listId) != loadedCount) {
+                return@withLock PageResult.STALE
+            }
 
-        mediaDao.upsert(items.map { it.toEntity(now) })
-        listDao.appendItems(
-            items.mapIndexed { index, dto ->
-                val entity = dto.toEntity(now)
-                ListItemEntity(listId, entity.tmdbId, entity.type, offset + index)
-            },
-        )
-        items.size
+            val now = System.currentTimeMillis()
+            val items = api.listItems(listId, key, PAGE_SIZE, loadedCount, unified = true, append = APPEND)
+            if (items.isEmpty()) return@withLock PageResult.EXHAUSTED
+            if (session.currentKey() != key) return@withLock PageResult.STALE
+            val rows = items.map { it.toEntity(now) }
+
+            database.withTransaction {
+                // The list may have been removed while the request was in flight.
+                if (listDao.itemCount(listId) != loadedCount) return@withTransaction PageResult.STALE
+                mediaDao.upsert(rows)
+                listDao.appendItems(
+                    rows.mapIndexed { index, row -> ListItemEntity(listId, row.tmdbId, row.type, loadedCount + index) },
+                )
+                if (items.size < PAGE_SIZE) PageResult.EXHAUSTED else PageResult.APPENDED
+            }
+        }
     }
 
     private companion object {
-        const val PAGE_SIZE = 40
+        const val PAGE_SIZE = 50
         const val APPEND = "poster,genre,ratings"
     }
 }

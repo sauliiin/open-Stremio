@@ -160,7 +160,6 @@ fun MediaRow(
     onDelete: () -> Unit = {},
     onItemClick: (MediaItem) -> Unit = {},
     onItemFocused: (MediaItem) -> Unit = {},
-    onReachedEnd: () -> Unit = {},
     /**
      * Overridable and index-aware because [MediaItem.key] — `type:tmdbId` —
      * is right for every catalog row, where a title appears at most once,
@@ -455,10 +454,6 @@ fun MediaRow(
                             onFocused = { focused ->
                                 lastFocusedIndex.intValue = index
                                 onItemFocusedIndexed?.invoke(index, focused) ?: onItemFocused(focused)
-                                // Paging off focus rather than off scroll position:
-                                // on a remote the two are the same thing, and focus
-                                // is the one that fires exactly once per card.
-                                if (focused.key == items.lastOrNull()?.key) onReachedEnd()
                                 focusNeighbors(
                                     listOfNotNull(items.getOrNull(index + 1), items.getOrNull(index - 1)),
                                 )

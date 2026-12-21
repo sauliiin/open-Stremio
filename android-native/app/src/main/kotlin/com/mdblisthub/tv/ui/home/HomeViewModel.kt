@@ -1,8 +1,10 @@
 package com.mdblisthub.tv.ui.home
 
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mdblisthub.tv.core.data.DataGraph
+import com.mdblisthub.tv.core.data.repository.ListsRepository.PageResult
 import com.mdblisthub.tv.core.model.MediaItem
 import com.mdblisthub.tv.core.model.AddonCatalog
 import com.mdblisthub.tv.core.model.AddonCatalogItem
@@ -76,6 +78,7 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
     private val loadedCatalogs = mutableSetOf<String>()
     private val loadingMoreLists = mutableSetOf<Long>()
     private val exhaustedLists = mutableSetOf<Long>()
+    private val nextPageRetryAt = mutableMapOf<Long, Long>()
     private val moveMutex = Mutex()
     private var dynamicRefreshJob: Job? = null
     /** When the last account refresh started; null until one has, or after one that failed. */
@@ -200,6 +203,7 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
         itemFlows.remove(list.id)
         loadingMoreLists.remove(list.id)
         exhaustedLists.remove(list.id)
+        nextPageRetryAt.remove(list.id)
         viewModelScope.launch { graph.lists.delete(list.id) }
     }
 
@@ -949,13 +953,17 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
         viewModelScope.launch { graph.lists.refreshItems(listId) }
     }
 
-    fun loadMore(listId: Long) {
+    fun loadMore(listId: Long, loadedCount: Int) {
         if (listId in loadingMoreLists || listId in exhaustedLists) return
+        if (SystemClock.elapsedRealtime() < (nextPageRetryAt[listId] ?: 0L)) return
         loadingMoreLists += listId
         viewModelScope.launch {
             try {
-                graph.lists.loadMore(listId).onSuccess { loaded ->
-                    if (loaded == 0) exhaustedLists += listId
+                graph.lists.loadMore(listId, loadedCount).onSuccess { result ->
+                    if (result == PageResult.EXHAUSTED) exhaustedLists += listId
+                    nextPageRetryAt.remove(listId)
+                }.onFailure {
+                    nextPageRetryAt[listId] = SystemClock.elapsedRealtime() + LIST_PAGE_RETRY_DELAY_MS
                 }
             } finally {
                 loadingMoreLists -= listId
@@ -1112,3 +1120,5 @@ private const val OPENING_CANDIDATES = 3
  * back), not to make the rows any less live than they were.
  */
 private val DYNAMIC_REFRESH_MIN_INTERVAL_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(60)
+
+private const val LIST_PAGE_RETRY_DELAY_MS = 1_000L
