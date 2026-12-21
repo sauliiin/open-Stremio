@@ -27,11 +27,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.animation.core.animateFloat
@@ -61,6 +64,10 @@ import com.mdblisthub.tv.core.ui.theme.HubDimens
 import com.mdblisthub.tv.core.ui.theme.HubMotion
 import com.mdblisthub.tv.core.ui.theme.HubShapes
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+
+/** Home supplies the IMDb display from details. Other screens retain their own scores. */
+val LocalPosterRating = staticCompositionLocalOf<((MediaItem, Boolean) -> Flow<String?>)?> { null }
 
 /**
  * One title in a row.
@@ -167,6 +174,22 @@ fun PosterCard(
     // which lists and addons almost always hand out in English only. Each
     // card subscribes to its own slot alone — see `HubNavHost`.
     val resolvedArtwork = cardArtworkLoader.artworkFor(item)
+    val ratingFor = LocalPosterRating.current
+    val rating = if (ratingFor == null) {
+        remember(item.score) {
+            item.score?.takeIf { it > 0 }?.let { String.format(ScoreLocale, "%.1f", it / 10.0) }
+        }
+    } else {
+        val ratingItem = item.copy(
+            tmdbId = resolvedArtwork?.tmdbId ?: item.tmdbId,
+            imdbId = resolvedArtwork?.imdbId ?: item.imdbId,
+            releaseDate = resolvedArtwork?.releaseDate ?: item.releaseDate,
+            status = resolvedArtwork?.status ?: item.status,
+            tmdbScore = resolvedArtwork?.tmdbScore ?: item.tmdbScore,
+        )
+        remember(ratingFor, ratingItem, focused) { ratingFor(ratingItem, focused) }
+            .collectAsState(initial = null).value
+    }
 
     // LazyRow only composes the visible cards (plus its small layout buffer),
     // so composition is the precise signal to start every image on screen.
@@ -285,7 +308,7 @@ fun PosterCard(
             }
 
             val watched = progressPercent?.coerceIn(0f, 100f)?.takeIf { it > 0f }
-            item.score?.takeIf { it > 0 }?.let { score ->
+            rating?.let { score ->
                 ScoreBadge(
                     score = score,
                     modifier = Modifier.align(Alignment.BottomStart).padding(
@@ -324,7 +347,7 @@ fun PosterCard(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(
-                            start = if (HubColors.isCyberpunk && item.score?.let { it > 0 } == true) 36.dp else 8.dp,
+                            start = if (HubColors.isCyberpunk && rating != null) 36.dp else 8.dp,
                             end = 8.dp,
                             top = 8.dp,
                             bottom = 8.dp,
@@ -374,7 +397,7 @@ private fun <T> posterFocusTween() = tween<T>(durationMillis = 200, easing = Fas
 private val ScoreLocale: java.util.Locale = java.util.Locale.forLanguageTag("pt-BR")
 
 @Composable
-private fun ScoreBadge(score: Int, modifier: Modifier = Modifier) {
+private fun ScoreBadge(score: String, modifier: Modifier = Modifier) {
     val cornerRadius = if (HubColors.isCyberpunk) 0.dp else 6.dp
     Box(
         modifier
@@ -391,7 +414,7 @@ private fun ScoreBadge(score: Int, modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = remember(score) { String.format(ScoreLocale, "%.1f", score / 10.0) },
+            text = score,
             style = if (HubColors.isCyberpunk) {
                 MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp)
             } else {

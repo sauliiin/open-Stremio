@@ -44,6 +44,9 @@ data class MediaItem(
      * localized name it resolves.
      */
     val titleIsLabel: Boolean = false,
+    val releaseDate: String? = null,
+    val status: String? = null,
+    val tmdbScore: Int? = null,
 ) {
     /** Stable identity across lists, used as the Compose list key. */
     val key: String get() = "${type.mdblist}:${tmdbId.takeIf { it > 0 } ?: imdbId.orEmpty()}"
@@ -64,6 +67,12 @@ data class CardArtwork(
     val title: String? = null,
     /** Localized poster, already sized for a card. */
     val posterUrl: String? = null,
+    /** Reuse the IDs returned by the artwork lookup for Home ratings. */
+    val tmdbId: Int? = null,
+    val imdbId: String? = null,
+    val releaseDate: String? = null,
+    val status: String? = null,
+    val tmdbScore: Int? = null,
 )
 
 @Serializable
@@ -158,4 +167,5 @@ data class HubUser(
     val name: String? = null,
     val avatarUrl: String? = null,
     val plan: String? = null,
+    val isSupporter: Boolean? = null,
 )

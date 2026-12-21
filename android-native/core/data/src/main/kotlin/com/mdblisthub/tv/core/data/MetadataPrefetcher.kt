@@ -72,7 +72,7 @@ class MetadataPrefetcher(
     }
 
     private companion object {
-        const val MAX_IN_FLIGHT = 3
+        const val MAX_IN_FLIGHT = 8
         const val REWARM_MS = 10 * 60 * 1000L
 
         /**

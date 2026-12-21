@@ -27,12 +27,13 @@ android {
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Matches the Android client registered in safevault-fcbdc.
         applicationId = "mdblist_hub.apk.S84"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 75
-        versionName = "1.1.46"
+        versionCode = 76
+        versionName = "1.1.47"
 
         // Credentials live outside version control. They are still public to
         // anyone reverse-engineering a client APK, so quota-bearing services
@@ -138,6 +139,9 @@ dependencies {
 
     debugImplementation(libs.compose.ui.tooling)
     testImplementation(libs.junit)
+    androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.junit)
 
     // Where the profile comes from. `:baselineprofile` builds nothing that
     // ships; this wiring is what makes its output land in the release APK.

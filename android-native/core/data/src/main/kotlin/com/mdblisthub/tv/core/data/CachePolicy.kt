@@ -1,6 +1,10 @@
 package com.mdblisthub.tv.core.data
 
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import com.mdblisthub.tv.core.model.MediaType
 
 /**
  * How long each kind of cached thing stays good.
@@ -30,8 +34,44 @@ object CachePolicy {
      */
     val PARTIAL_DETAIL_MS: Long = TimeUnit.MINUTES.toMillis(10)
 
-    /** Episode lists only change when a season is airing. */
-    val EPISODES_MS: Long = TimeUnit.DAYS.toMillis(2)
+    val REVIEWS_MS = TimeUnit.DAYS.toMillis(7)
+    val RECOMMENDATIONS_MS = TimeUnit.HOURS.toMillis(12)
+    val RATING_MISS_MS = TimeUnit.DAYS.toMillis(1)
+    val ARCHIVE_MS = TimeUnit.DAYS.toMillis(90)
+
+    fun isEnded(status: String?) = status.equals("Ended", true) ||
+        status.equals("Canceled", true) || status.equals("Cancelled", true)
+
+    fun episodesMs(status: String?) = if (isEnded(status)) ARCHIVE_MS
+        else TimeUnit.HOURS.toMillis(12)
+
+    fun detailsMs(type: MediaType, release: String?, status: String?): Long = when {
+        type == MediaType.SHOW && isEnded(status) -> ARCHIVE_MS
+        type == MediaType.MOVIE && daysSinceRelease(release, System.currentTimeMillis()) > 365 -> ARCHIVE_MS
+        else -> DETAIL_MS
+    }
+
+    fun ratingMs(type: MediaType, release: String?, status: String?, now: Long): Long {
+        val days = if (type == MediaType.SHOW) {
+            if (isEnded(status)) 30L else 3L
+        } else when (daysSinceRelease(release, now)) {
+            in Long.MIN_VALUE..30 -> 1L
+            in 31..90 -> 3L
+            in 91..365 -> 7L
+            else -> 30L
+        }
+        return TimeUnit.DAYS.toMillis(days)
+    }
+
+    private fun daysSinceRelease(release: String?, now: Long): Long {
+        if (release.isNullOrBlank()) return 0
+        val date = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply {
+            isLenient = false
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val millis = runCatching { date.parse(release)?.time }.getOrNull() ?: return 0
+        return TimeUnit.MILLISECONDS.toDays(now - millis)
+    }
 
     /** Watchlist membership, which the user changes from other devices. */
     val LIBRARY_MS: Long = TimeUnit.MINUTES.toMillis(30)

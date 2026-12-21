@@ -95,7 +95,20 @@ data class MediaDetailEntity(
      * whole `DETAIL_MS` week.
      */
     val metadataComplete: Boolean = true,
+    @ColumnInfo(defaultValue = "0")
+    val reviewsFetchedAt: Long = 0,
     val fetchedAt: Long,
+)
+
+@Entity(tableName = "imdb_ratings")
+data class ImdbRatingEntity(
+    @PrimaryKey val key: String,
+    val ratings: List<RatingBadge>,
+    val attemptedAt: Long,
+    val failed: Boolean,
+    val releaseDate: String?,
+    val status: String?,
+    val imdbId: String?,
 )
 
 /** A list of the signed-in account. `position` is the row order on the home. */

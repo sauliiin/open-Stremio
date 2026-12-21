@@ -3,6 +3,7 @@ package com.mdblisthub.tv.ui.home
 import androidx.compose.ui.draw.clipToBounds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import com.mdblisthub.tv.core.ui.component.LocalPosterRating
 import com.mdblisthub.tv.core.ui.component.LocalRowFocusNeighbors
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.awaitAll
@@ -1395,6 +1396,7 @@ fun HomeScreen(
                 CompositionLocalProvider(
                     LocalBringIntoViewSpec provides rowPivotScroll,
                     LocalRowFocusNeighbors provides warmHeroNeighbors,
+                    LocalPosterRating provides remember(graph) { graph.media::observeHomeRating },
                 ) {
                     LazyColumn(
                         state = homeListState,

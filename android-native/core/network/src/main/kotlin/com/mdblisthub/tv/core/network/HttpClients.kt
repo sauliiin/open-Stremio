@@ -188,8 +188,11 @@ object HttpClients {
      * Nothing is lost: the bytes still come off Coil's cache on the next
      * launch, which is the layer that was serving them anyway.
      */
-    fun images(base: OkHttpClient): OkHttpClient = base.newBuilder()
+    fun images(base: OkHttpClient, traffic: CatalogTraffic): OkHttpClient = base.newBuilder()
         .cache(null)
+        .dispatcher(Dispatcher(base.dispatcher.executorService).apply { maxRequestsPerHost = 24 })
+        .addInterceptor(traffic.guard(24))
+        .addNetworkInterceptor(traffic.count)
         .build()
 
     /**

@@ -32,13 +32,22 @@ class NetworkModule(context: Context) {
     val playbackClient: OkHttpClient by lazy { HttpClients.playback(metadataClient) }
 
     /** What Coil reads artwork over — see [HttpClients.images]. */
-    val imageClient: OkHttpClient by lazy { HttpClients.images(metadataClient) }
+    val catalogTraffic by lazy { CatalogTraffic(context.applicationContext) }
+
+    private val catalogClient: OkHttpClient by lazy {
+        metadataClient.newBuilder()
+            .addInterceptor(catalogTraffic.guard(12))
+            .addNetworkInterceptor(catalogTraffic.count)
+            .build()
+    }
+
+    val imageClient: OkHttpClient by lazy { HttpClients.images(metadataClient, catalogTraffic) }
 
     private val converter by lazy { json.asConverterFactory("application/json".toMediaType()) }
 
-    val mdblist: MdblistApi by lazy { retrofit(ApiConfig.MDBLIST_BASE, metadataClient).create() }
-    val tmdb: TmdbApi by lazy { retrofit(ApiConfig.TMDB_BASE, metadataClient).create() }
-    val omdb: OmdbApi by lazy { retrofit(ApiConfig.OMDB_BASE, metadataClient).create() }
+    val mdblist: MdblistApi by lazy { retrofit(ApiConfig.MDBLIST_BASE, catalogClient).create() }
+    val tmdb: TmdbApi by lazy { retrofit(ApiConfig.TMDB_BASE, catalogClient).create() }
+    val omdb: OmdbApi by lazy { retrofit(ApiConfig.OMDB_BASE, catalogClient).create() }
 
     /**
      * Every call takes a full `@Url`, so the base is only there to satisfy
@@ -59,7 +68,7 @@ class NetworkModule(context: Context) {
     val sync: SyncApi by lazy { retrofit(ApiConfig.FIREBASE_BASE, metadataClient).create() }
 
     /** `@Url`-driven too — a cast member's bio can come from either language edition. */
-    val wikipedia: WikipediaApi by lazy { retrofit(ApiConfig.MDBLIST_BASE, metadataClient).create() }
+    val wikipedia: WikipediaApi by lazy { retrofit(ApiConfig.MDBLIST_BASE, catalogClient).create() }
 
     val imdb: ImdbApi by lazy { retrofit(ApiConfig.IMDB_GRAPHQL_BASE, metadataClient).create() }
 
@@ -83,7 +92,7 @@ class NetworkModule(context: Context) {
     val introDb: IntroDbApi by lazy { retrofit(ApiConfig.INTRODB_BASE, addonClient).create() }
 
     val fanartTv: FanartTvApi by lazy {
-        retrofit(ApiConfig.FANART_TV_BASE, metadataClient).create()
+        retrofit(ApiConfig.FANART_TV_BASE, catalogClient).create()
     }
 
     /**

@@ -7,6 +7,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class OmdbDto(
     @SerialName("Response") val response: String = "False",
+    @SerialName("Error") val error: String? = null,
     @SerialName("Rated") val rated: String? = null,
     @SerialName("Plot") val plot: String? = null,
     @SerialName("Awards") val awards: String? = null,

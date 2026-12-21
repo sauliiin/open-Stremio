@@ -11,6 +11,10 @@ import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.request.CachePolicy
+import coil3.intercept.Interceptor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import coil3.PlatformContext as CoilPlatformContext
 import com.mdblisthub.tv.core.data.DataGraph
 import com.mdblisthub.tv.core.data.work.HubWorkerFactory
@@ -33,7 +37,9 @@ import okio.Path.Companion.toOkioPath
 class HubApplication : Application(), Configuration.Provider, SingletonImageLoader.Factory {
 
     /** Bounds bitmap decoding separately from OkHttp's socket limit. */
-    private val imageWarmPermits = Semaphore(IMAGE_WARM_CONCURRENCY)
+    private val imageWarmPermits = Semaphore(12)
+    private val constrainedWarmPermits = Semaphore(4)
+    internal val artworkBudget by lazy { ArtworkBudget(this) }
 
     lateinit var graph: DataGraph
         private set
@@ -73,39 +79,11 @@ class HubApplication : Application(), Configuration.Provider, SingletonImageLoad
         )
         ApiConfig.LANGUAGE = ApiConfig.metadataLanguageFor(graph.uiPreferences.startupLanguage())
 
-        // Assigned after the graph exists, because the loader shares its
-        // OkHttp client — one connection pool for artwork and metadata alike.
-        //
-        // The urls are warmed concurrently, which is the difference between
-        // this keeping up with a browsing session and trailing it: `execute`
-        // suspends until that one image has been fetched *and* decoded, so the
-        // `forEach` it replaces spent eight round trips end to end on a row of
-        // eight posters — and `ArtworkWorker` calls this once per row, for
-        // every list on the account. Nothing widens as a result; the image
-        // client's own per-host limit still bounds how many are in flight, so
-        // this queues the work rather than opening more sockets for it.
         graph.imageWarmer = ImageWarmer { urls ->
-            val loader = SingletonImageLoader.get(this)
-            coroutineScope {
-                urls.map { url ->
-                    async {
-                        imageWarmPermits.withPermit {
-                            loader.execute(
-                                ImageRequest.Builder(this@HubApplication)
-                                    .data(url)
-                                    // Large enough for a crisp first TV frame,
-                                    // small enough not to decode source-sized
-                                    // backdrops while the intro is playing.
-                                    .size(IMAGE_WARM_WIDTH_PX, IMAGE_WARM_HEIGHT_PX)
-                                    .build(),
-                            )
-                        }
-                    }
-                }.awaitAll()
-            }
+            warmArtwork(urls)
         }
 
-        graph.imageMemoryTrimmer = CoilMemoryTrimmer(this)
+        graph.imageMemoryTrimmer = CoilMemoryTrimmer(this, artworkBudget)
 
         // Keeps TMDB in step with the interface language. Without it the
         // English option produced an English interface wrapped around
@@ -133,6 +111,36 @@ class HubApplication : Application(), Configuration.Provider, SingletonImageLoad
         }
     }
 
+    internal suspend fun warmArtwork(urls: List<String>, limit: Int? = null) {
+        if (artworkBudget.warmConcurrency == 0) return
+        val loader = SingletonImageLoader.get(this)
+        val benchmarkPermits = limit?.let(::Semaphore)
+        coroutineScope {
+            urls.map { url ->
+                async {
+                    val permits = benchmarkPermits ?: if (artworkBudget.warmConcurrency <= 4) {
+                        constrainedWarmPermits
+                    } else imageWarmPermits
+                    permits.withPermit {
+                        if (artworkBudget.warmConcurrency > 0) {
+                            loader.execute(
+                                ImageRequest.Builder(this@HubApplication)
+                                    .data(url)
+                                    .size(IMAGE_WARM_WIDTH_PX, IMAGE_WARM_HEIGHT_PX)
+                                    .build(),
+                            )
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) artworkBudget.reduceWarmup()
+    }
+
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
             // `{ graph }` and not `graph`: WorkManager reads this while it
@@ -141,12 +149,8 @@ class HubApplication : Application(), Configuration.Provider, SingletonImageLoad
             .setMinimumLoggingLevel(android.util.Log.WARN)
             .build()
 
-    /**
-     * A generous disk cache is the point of the whole design: posters are
-     * immutable once published, so a title browsed last week should never be
-     * downloaded again. Half a gigabyte is nothing on a set-top box and is
-     * roughly a year of casual browsing.
-     */
+    @Volatile private var artworkDiskCache: DiskCache? = null
+
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
             .components {
@@ -154,15 +158,32 @@ class HubApplication : Application(), Configuration.Provider, SingletonImageLoad
                 // pool, no second disk cache underneath Coil's own. See
                 // `HttpClients.images`.
                 add(OkHttpNetworkFetcherFactory(callFactory = { graph.network.imageClient }))
+                add(Interceptor { chain ->
+                    val request = chain.request
+                    val writesAllowed = withContext(Dispatchers.IO) {
+                        artworkBudget.canWrite { artworkDiskCache?.size ?: 0L }
+                    }
+                    val guarded = if (!writesAllowed && request.diskCachePolicy.writeEnabled) {
+                        request.newBuilder().diskCachePolicy(
+                            if (request.diskCachePolicy.readEnabled) CachePolicy.READ_ONLY else CachePolicy.DISABLED,
+                        ).build()
+                    } else request
+                    chain.withRequest(guarded).proceed()
+                })
             }
             .memoryCache {
                 MemoryCache.Builder().maxSizePercent(context, 0.25).build()
             }
             .diskCache {
+                val directory = cacheDir.resolve("artwork")
+                val budget = artworkBudget.diskBytes(directory)
+                // A tiny positive cap lets Coil reclaim old entries even when
+                // this device starts up with the full storage reserve in use.
                 DiskCache.Builder()
-                    .directory(cacheDir.resolve("artwork").toOkioPath())
-                    .maxSizeBytes(512L * 1024 * 1024)
+                    .directory(directory.toOkioPath())
+                    .maxSizeBytes(budget.coerceAtLeast(1L))
                     .build()
+                    .also { artworkDiskCache = it }
             }
             // Memory-cache hits draw immediately. Disk/network results still
             // fade, preserving the polished entrance without animating every
@@ -171,7 +192,6 @@ class HubApplication : Application(), Configuration.Provider, SingletonImageLoad
             .build()
 
     private companion object {
-        const val IMAGE_WARM_CONCURRENCY = 4
         const val IMAGE_WARM_WIDTH_PX = 960
         const val IMAGE_WARM_HEIGHT_PX = 540
     }
@@ -186,20 +206,23 @@ class HubApplication : Application(), Configuration.Provider, SingletonImageLoad
  * is doing nothing except making the buffer smaller. Coil keeps
  * `initialMaxSize` precisely so a caller can hand the budget back afterwards.
  *
- * Nothing is lost by trimming: every entry is still on Coil's 512MB disk
+ * Nothing is lost by trimming: every entry is still on Coil's artwork disk
  * cache, so returning to the home screen re-decodes rather than re-downloads.
  */
 @OptIn(coil3.annotation.ExperimentalCoilApi::class)
 private class CoilMemoryTrimmer(
     private val context: CoilPlatformContext,
+    private val budget: ArtworkBudget,
 ) : ImageMemoryTrimmer {
 
     override fun trimForPlayback() {
+        budget.playing = true
         val cache = SingletonImageLoader.get(context).memoryCache ?: return
         cache.maxSize = (cache.initialMaxSize / PLAYBACK_DIVISOR).coerceAtLeast(MIN_BYTES)
     }
 
     override fun restore() {
+        budget.playing = false
         val cache = SingletonImageLoader.get(context).memoryCache ?: return
         cache.maxSize = cache.initialMaxSize
     }

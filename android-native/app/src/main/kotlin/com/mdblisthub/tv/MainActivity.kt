@@ -46,9 +46,27 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission(),
     ) { }
 
+    private var sampledFrames = 0
+    private var slowFrames = 0
+    private val artworkFrameListener = android.view.Window.OnFrameMetricsAvailableListener { _, frame, _ ->
+        val duration = frame.getMetric(android.view.FrameMetrics.TOTAL_DURATION)
+        if (duration > 0) {
+            sampledFrames++
+            if (duration > 50_000_000L) slowFrames++
+            if (sampledFrames >= 60) {
+                if (slowFrames >= 9) (application as HubApplication).artworkBudget.reduceWarmup()
+                sampledFrames = 0
+                slowFrames = 0
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        window.addOnFrameMetricsAvailableListener(
+            artworkFrameListener, android.os.Handler(android.os.Looper.getMainLooper()),
+        )
 
         val graph = (application as HubApplication).graph
         appUpdateManager = AppUpdateManager(this, GITHUB_REPOSITORY)
@@ -123,6 +141,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        window.removeOnFrameMetricsAvailableListener(artworkFrameListener)
         if (::appUpdateManager.isInitialized) appUpdateManager.close()
         super.onDestroy()
     }

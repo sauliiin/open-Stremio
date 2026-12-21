@@ -73,8 +73,10 @@ class MetadataWorker(
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
-        val cutoff = System.currentTimeMillis() - CachePolicy.DETAIL_MS
-        val batch = database.mediaDao().staleDetails(cutoff, BATCH)
+        val now = System.currentTimeMillis()
+        val batch = database.mediaDao().staleDetails(
+            now - CachePolicy.DETAIL_MS, now - CachePolicy.ARCHIVE_MS, BATCH,
+        )
         if (batch.isEmpty()) return Result.success()
 
         var failures = 0
@@ -191,7 +193,8 @@ class CachePruneWorker(
         val now = System.currentTimeMillis()
 
         dao.pruneDetails(now - CachePolicy.ORPHAN_DETAIL_MS)
-        dao.pruneEpisodes(now - CachePolicy.ORPHAN_DETAIL_MS)
+        dao.pruneEpisodes(now - CachePolicy.ARCHIVE_MS)
+        dao.pruneImdbRatings(now - CachePolicy.ARCHIVE_MS)
         return Result.success()
     }
 

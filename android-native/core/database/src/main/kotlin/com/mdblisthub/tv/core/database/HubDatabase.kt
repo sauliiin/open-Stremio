@@ -1,7 +1,9 @@
 package com.mdblisthub.tv.core.database
 
 import android.content.Context
+import androidx.room.AutoMigration
 import androidx.room.Database
+import com.mdblisthub.tv.core.database.entity.ImdbRatingEntity
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
@@ -33,6 +35,7 @@ import com.mdblisthub.tv.core.database.entity.WatchedEpisodeEntity
         PlaybackHintEntity::class,
         LibraryEntity::class,
         WatchedEpisodeEntity::class,
+        ImdbRatingEntity::class,
     ],
     // 10 adds the provider-side session id to `resume_points`, which is how a
     // Trakt paused session is dropped. Destructive migration is correct here
@@ -43,7 +46,8 @@ import com.mdblisthub.tv.core.database.entity.WatchedEpisodeEntity
     // and which release it was left on. Destructive migration stays correct:
     // the table is a speed cache, not a source of truth, and losing it costs
     // one resume that falls back to the provider's percentage.
-    version = 12,
+    version = 13,
+    autoMigrations = [AutoMigration(from = 12, to = 13)],
     exportSchema = true,
 )
 @TypeConverters(Converters::class)

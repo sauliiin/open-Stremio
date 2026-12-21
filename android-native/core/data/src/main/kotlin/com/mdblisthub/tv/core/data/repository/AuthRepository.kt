@@ -51,6 +51,7 @@ class AuthRepository(
     private val syncStore: SyncStore,
     private val stremioAccountStore: StremioAccountStore,
     private val databaseProvider: () -> HubDatabase,
+    private val traffic: com.mdblisthub.tv.core.network.CatalogTraffic,
 ) {
     private val api: MdblistApi get() = apiProvider()
     private val syncApi: SyncApi get() = syncApiProvider()
@@ -124,7 +125,7 @@ class AuthRepository(
         val key = rawKey.trim()
         requireOrFail(key.isNotEmpty()) { AppError.MdblistKeyRequired }
 
-        val user = api.user(key).toDomain()
+        val user = loadUser(key)
         val oldKey = session.currentKey()
         writeProfile(firebaseUser, key)
         if (oldKey != key) {
@@ -150,7 +151,7 @@ class AuthRepository(
         val key = rawKey.trim()
         requireOrFail(key.isNotEmpty()) { AppError.MdblistKeyRequired }
 
-        val user = api.user(key).toDomain()
+        val user = loadUser(key)
         session.saveMdblistOnly(key, user)
         user
     }
@@ -203,7 +204,7 @@ class AuthRepository(
             val key = session.currentKey()
             if (key.isBlank()) return false
 
-            val validation = runCatching { api.user(key).toDomain() }
+            val validation = runCatching { loadUser(key) }
             validation.getOrNull()?.let {
                 session.saveMdblistOnly(key, it)
                 return true
@@ -228,7 +229,7 @@ class AuthRepository(
         val localOwner = session.currentFirebaseUid()
         if (localOwner == firebaseUser.uid && session.isMdblistSkipped()) return true
         if (localKey.isNotBlank() && localOwner == firebaseUser.uid) {
-            val validation = runCatching { api.user(localKey).toDomain() }
+            val validation = runCatching { loadUser(localKey) }
             validation.getOrNull()?.let {
                 session.save(localKey, it, firebaseUser.uid)
                 return true
@@ -248,6 +249,33 @@ class AuthRepository(
         return runCatching {
             restoreLinkedMdblist(firebaseUser, allowLegacyMigration = localOwner.isBlank())
         }.getOrDefault(false)
+    }
+
+    private suspend fun loadUser(key: String): HubUser {
+        suspend fun lookup(bypassCache: Boolean = false): HubUser {
+            val dto = api.user(key, cacheControl = "no-store".takeIf { bypassCache })
+            val limit = dto.rateLimit
+            val remaining = dto.rateLimitRemaining
+            if (limit != null && remaining != null) {
+                traffic.updateQuota(key, limit, remaining, dto.rateLimitReset?.times(1000))
+            }
+            return dto.toDomain()
+        }
+
+        val first = lookup()
+        ratingSupporter(first.isSupporter, first.plan)?.let { return first }
+        kotlinx.coroutines.delay(600)
+        val retry = try {
+            lookup(bypassCache = true)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: retrofit2.HttpException) {
+            if (e.code() in 401..403) throw e
+            first
+        } catch (_: java.io.IOException) {
+            first
+        }
+        return retry.copy(isSupporter = ratingSupporter(retry.isSupporter, retry.plan) ?: false)
     }
 
     /** Token and UID used by every protected Realtime Database request. */
@@ -276,7 +304,7 @@ class AuthRepository(
         val key = remoteKey.ifBlank { legacyKey }
         if (key.isBlank()) return false
 
-        val user = api.user(key).toDomain()
+        val user = loadUser(key)
         if (remoteKey.isBlank()) writeProfile(firebaseUser, key)
         clearMdblistData()
         session.save(key, user, firebaseUser.uid)

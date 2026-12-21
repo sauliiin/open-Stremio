@@ -1,6 +1,8 @@
 package com.mdblisthub.tv.core.database.dao
 
 import androidx.room.Dao
+import com.mdblisthub.tv.core.database.entity.ImdbRatingEntity
+import com.mdblisthub.tv.core.model.Review
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
@@ -8,10 +10,21 @@ import androidx.room.Upsert
 import com.mdblisthub.tv.core.database.entity.EpisodeEntity
 import com.mdblisthub.tv.core.database.entity.MediaDetailEntity
 import com.mdblisthub.tv.core.database.entity.MediaEntity
+import com.mdblisthub.tv.core.model.RatingBadge
 import kotlinx.coroutines.flow.Flow
 
 /** A title the hydration worker still owes a detail row. */
 data class MediaKey(val tmdbId: Int, val type: String)
+
+/** Only the fields needed by posters, without decoding cast, reviews and recommendations. */
+data class CardRatings(
+    val ratings: List<RatingBadge>,
+    val fetchedAt: Long,
+    val metadataComplete: Boolean,
+    val releaseDate: String?,
+    val status: String?,
+    val imdbId: String?,
+)
 
 @Dao
 interface MediaDao {
@@ -41,6 +54,24 @@ interface MediaDao {
 
     @Query("SELECT * FROM media_detail WHERE tmdbId = :tmdbId AND type = :type")
     suspend fun detail(tmdbId: Int, type: String): MediaDetailEntity?
+
+    @Query("SELECT ratings, fetchedAt, metadataComplete, releaseDate, status, imdbId FROM media_detail WHERE tmdbId = :tmdbId AND type = :type")
+    fun observeCardRatings(tmdbId: Int, type: String): Flow<CardRatings?>
+
+    @Query("SELECT * FROM imdb_ratings WHERE `key` = :key")
+    suspend fun imdbRating(key: String): ImdbRatingEntity?
+
+    @Query("SELECT * FROM imdb_ratings WHERE `key` = :key")
+    fun observeImdbRating(key: String): Flow<ImdbRatingEntity?>
+
+    @Upsert
+    suspend fun upsertImdbRating(rating: ImdbRatingEntity)
+
+    @Query("DELETE FROM imdb_ratings WHERE attemptedAt < :cutoff")
+    suspend fun pruneImdbRatings(cutoff: Long)
+
+    @Query("UPDATE media_detail SET reviews = :reviews, reviewsFetchedAt = :fetchedAt WHERE tmdbId = :id AND type = :type")
+    suspend fun updateReviews(id: Int, type: String, reviews: List<Review>, fetchedAt: Long)
 
     /** Paints list cards as soon as the lightweight artwork request completes. */
     @Query(
@@ -129,12 +160,15 @@ interface MediaDao {
         """
         SELECT m.tmdbId AS tmdbId, m.type AS type FROM media m
         LEFT JOIN media_detail d ON d.tmdbId = m.tmdbId AND d.type = m.type
-        WHERE d.tmdbId IS NULL OR d.fetchedAt < :cutoff
+        WHERE d.tmdbId IS NULL OR d.fetchedAt < CASE
+            WHEN (d.type = 'show' AND LOWER(d.status) IN ('ended', 'canceled', 'cancelled'))
+                OR (d.type = 'movie' AND d.releaseDate < DATE('now', '-365 days'))
+            THEN :archiveCutoff ELSE :cutoff END
         ORDER BY m.fetchedAt DESC
         LIMIT :limit
         """
     )
-    suspend fun staleDetails(cutoff: Long, limit: Int): List<MediaKey>
+    suspend fun staleDetails(cutoff: Long, archiveCutoff: Long, limit: Int): List<MediaKey>
 
     /** Poster and fanart URLs the artwork worker pre-warms into the image cache. */
     @Query(

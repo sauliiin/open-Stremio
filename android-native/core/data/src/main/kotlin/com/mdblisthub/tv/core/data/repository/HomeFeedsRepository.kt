@@ -85,60 +85,57 @@ class HomeFeedsRepository(
             LibraryProvider.MDBLIST -> mdblist
         }.load(FEED_LIMIT)
 
+        if (ownerKey(preferences.currentLibraryProvider(), session.currentKey()) != owner) return
+        val rows = loaded.mapValues { (key, items) ->
+            val old = content.value.takeIf { it.ownerKey == owner }?.items?.get(key).orEmpty()
+                .associateBy { it.media.key }
+            items.take(FEED_LIMIT).map { item ->
+                val previous = old[item.media.key]?.media
+                if (previous == null) item else item.copy(media = item.media.copy(
+                    posterUrl = item.media.posterUrl ?: previous.posterUrl,
+                    landscapeUrl = item.media.landscapeUrl ?: previous.landscapeUrl,
+                    backdropUrl = item.media.backdropUrl ?: previous.backdropUrl,
+                    tmdbScore = previous.tmdbScore,
+                ))
+            }
+        }
+        val previous = content.value.takeIf { it.ownerKey == owner }?.items.orEmpty()
+        content.value = OwnedFeedContent(ownerKey = owner, items = previous + rows)
+
         coroutineScope {
-            loaded.map { (key, items) ->
-                async { key to withArtwork(items.take(FEED_LIMIT)) }
+            rows.map { (key, items) ->
+                async { key to withArtwork(items) }
             }.awaitAll()
         }.forEach { (key, items) ->
-            // The account or the provider may have changed while four network
-            // requests were in flight. Discard those late answers instead of
-            // ever publishing them under the new one.
             if (ownerKey(preferences.currentLibraryProvider(), session.currentKey()) != owner) {
                 return@forEach
             }
-            val previous = content.value.takeIf { it.ownerKey == owner }?.items.orEmpty()
-            content.value = OwnedFeedContent(ownerKey = owner, items = previous + (key to items))
+            val current = content.value.takeIf { it.ownerKey == owner }?.items.orEmpty()
+            // A dismissal or a newer refresh can change a row while its artwork is loading.
+            if (current[key] === rows[key]) {
+                content.value = OwnedFeedContent(ownerKey = owner, items = current + (key to items))
+            }
         }
     }
 
-    /**
-     * Fills in what the feed payload does not carry.
-     *
-     * mdblist hands these rows a poster and an IMDb score; Trakt hands over
-     * neither, and neither provider sends the horizontal art Primefly's
-     * landscape card reads (`landscapeUrl ?: backdropUrl`, never `posterUrl`).
-     * One pass covers all of it, and only fills what is missing, so an
-     * mdblist row keeps its own poster and a Trakt row borrows TMDB's — which
-     * is what makes the same title look identical under either provider.
-     *
-     * Mirrors [PlaybackRepository.withArtwork]: `ensureDetail` is a no-op for
-     * anything already hydrated, so this is cheap for titles the account has
-     * looked at before and a real fetch only for new ones. Bounded rather
-     * than unconditional like that resume-row equivalent: a resume row holds a
-     * handful of titles, a watchlist can hold up to [FEED_LIMIT], and firing
-     * fifty concurrent hydrations at once on a refresh would be its own kind
-     * of slow start.
-     */
+    private val artworkGate = Semaphore(ARTWORK_CONCURRENCY)
+
     private suspend fun withArtwork(items: List<MdblistHomeFeedItem>): List<MdblistHomeFeedItem> = coroutineScope {
-        val gate = Semaphore(ARTWORK_CONCURRENCY)
-        items.map { item ->
+        items.take(ARTWORK_WARM_ITEMS).map { item ->
             async {
-                val tmdbId = item.media.tmdbId.takeIf { it > 0 } ?: return@async item
-                gate.withPermit {
-                    media.ensureDetail(item.media.type, tmdbId)
-                    val detail = media.observeDetail(item.media.type, tmdbId).first()
-                        ?: return@withPermit item
-                    item.copy(
-                        media = item.media.copy(
-                            posterUrl = item.media.posterUrl ?: detail.posterUrl,
-                            landscapeUrl = detail.landscapeUrl,
-                            backdropUrl = detail.backdropUrl,
-                            score = item.media.score ?: detail.ratings.firstOrNull()?.score,
-                        ),
-                    )
+                artworkGate.withPermit {
+                    val art = media.resolveCardArtwork(item.media)
+                    item.copy(media = item.media.copy(
+                        posterUrl = item.media.posterUrl ?: art.posterUrl,
+                        landscapeUrl = art.landscapeUrl ?: item.media.landscapeUrl,
+                        backdropUrl = art.backdropUrl ?: item.media.backdropUrl,
+                        releaseDate = art.releaseDate ?: item.media.releaseDate,
+                        status = art.status ?: item.media.status,
+                        tmdbScore = art.tmdbScore ?: item.media.tmdbScore,
+                    ))
                 }
             }
-        }.awaitAll()
+        }.awaitAll() + items.drop(ARTWORK_WARM_ITEMS)
     }
 
     /**
@@ -210,6 +207,7 @@ class HomeFeedsRepository(
 
         /** Same ceiling as the decoy-duration probe: a network+DB round trip per title, bounded. */
         const val ARTWORK_CONCURRENCY = 8
+        const val ARTWORK_WARM_ITEMS = 12
 
         /**
          * A function, not a `val`. These names come from [CoreText], which

@@ -635,7 +635,10 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
                         // nearly all of them — repaints on the next frame
                         // instead of waiting out a network round trip that
                         // is only there to refresh it.
-                        launch { graph.media.ensureDetail(item.type, item.tmdbId) }
+                        launch {
+                            graph.media.ensureDetail(item.type, item.tmdbId)
+                            graph.media.refreshSpotlightRating(item)
+                        }
                         emitAll(graph.media.observeDetail(item.type, item.tmdbId))
                     }
                 }
@@ -645,9 +648,6 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
 
     init {
         refreshDynamicRows()
-        viewModelScope.launch {
-            _becauseYouWatched.value = graph.recommendations.becauseYouWatched()
-        }
         viewModelScope.launch {
             // Warms the destaque *after* the one on screen.
             //
@@ -768,6 +768,7 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
                         }
                     }
                     launch { graph.homeFeeds.refresh() }
+                    launch { _becauseYouWatched.value = graph.recommendations.becauseYouWatched() }
                     launch { graph.playback.refreshResumePoints() }
                     launch { graph.library.refresh(com.mdblisthub.tv.core.model.LibraryBucket.WATCHED) }
                     // Addons installed on another device land here too, not

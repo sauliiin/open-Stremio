@@ -9,6 +9,7 @@ interface OmdbApi {
      * OMDb serves everything off the root, so the relative path is `.` — it
      * resolves against the base URL without appending a segment.
      */
+    @retrofit2.http.Headers("Cache-Control: no-store")
     @GET(".")
     suspend fun byImdb(
         @Query("apikey") apiKey: String,

@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 
 object Routes {
@@ -178,21 +179,17 @@ fun HubNavHost(graph: DataGraph) {
     val artworkStateFor: (String) -> MutableState<CardArtwork?> = remember(artworkStates) {
         { key -> artworkStates.getOrPut(key) { mutableStateOf(null) } }
     }
-    val artworkRequests = remember(localeGeneration) { mutableSetOf<String>() }
-    val artworkPermits = remember { Semaphore(16) }
-    val artworkScope = rememberCoroutineScope()
-    val artworkLoader = remember(graph, artworkScope, artworkStateFor, artworkRequests) {
+    val artworkPermits = remember { Semaphore(24) }
+    val artworkLocks = remember(localeGeneration) { Array(128) { kotlinx.coroutines.sync.Mutex() } }
+    val artworkLoader = remember(graph, artworkStateFor, artworkLocks) {
         CardArtworkLoader(
             artworkFor = { item -> artworkStateFor(item.key).value },
             request = { item ->
-                // All calls happen from a card effect on the main thread. The
-                // set makes recomposition and repeated shelves share one call.
-                if (artworkRequests.add(item.key)) {
-                    artworkScope.launch {
-                        val artwork = artworkPermits.withPermit {
-                            graph.media.resolveCardArtwork(item)
-                        }
-                        artworkStateFor(item.key).value = artwork
+                val state = artworkStateFor(item.key)
+                val lock = artworkLocks[item.key.hashCode().and(Int.MAX_VALUE) % artworkLocks.size]
+                lock.withLock {
+                    if (state.value == null) {
+                        state.value = artworkPermits.withPermit { graph.media.resolveCardArtwork(item) }
                     }
                 }
             },

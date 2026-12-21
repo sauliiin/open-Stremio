@@ -63,7 +63,11 @@ internal object AccountWriteInterceptor : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
-        if (request.method != "GET" && request.method != "HEAD" && request.url.host in accountHosts) {
+        val ratingLookup = request.url.host == ApiConfig.MDBLIST_BASE.toHttpUrl().host &&
+            request.method == "POST" && request.url.encodedPath.startsWith("/rating/")
+        if (!ratingLookup && request.method != "GET" && request.method != "HEAD" &&
+            request.url.host in accountHosts
+        ) {
             AccountWrites.record()
         }
         return chain.proceed(request)
@@ -176,7 +180,7 @@ internal object CacheControlInterceptor : Interceptor {
 
         // A write must never be cached, and neither must anything the caller
         // explicitly marked no-store.
-        if (request.method != "GET") return response
+        if (request.method != "GET" || !response.isSuccessful) return response
         if (request.cacheControl.noStore) return response
 
         val maxAge = when {

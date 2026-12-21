@@ -42,6 +42,7 @@ fun MdbUserDto.toDomain(): HubUser = HubUser(
     name = name,
     avatarUrl = avatarUrl,
     plan = plan,
+    isSupporter = isSupporter,
 )
 
 // ----------------------------------------------------------------- lists
@@ -214,9 +215,18 @@ fun buildDetailEntity(
                 posterUrl = TmdbImages.url(result.posterPath, TmdbImages.POSTER_CARD),
                 backdropUrl = TmdbImages.url(result.backdropPath, TmdbImages.BACKDROP_FANART),
                 score = (result.voteAverage * 10).roundToInt().takeIf { it > 0 },
+                releaseDate = result.releaseDate ?: result.firstAirDate,
+                tmdbScore = (result.voteAverage * 10).roundToInt().takeIf { it > 0 },
             )
         },
-        reviews = tmdb.reviews?.results.orEmpty().mapNotNull { review ->
+        reviews = tmdbReviews(tmdb.reviews) + traktReviews(traktComments, info),
+        metadataComplete = metadataComplete,
+        fetchedAt = now,
+    )
+}
+
+internal fun tmdbReviews(reviews: com.mdblisthub.tv.core.network.dto.TmdbReviewsDto?): List<Review> =
+    reviews?.results.orEmpty().mapNotNull { review ->
             review.content.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             Review(
                 author = review.author.ifBlank {
@@ -228,11 +238,7 @@ fun buildDetailEntity(
                 provider = ReviewProvider.TMDB,
                 updatedAt = review.updatedAt,
             )
-        } + traktReviews(traktComments, info),
-        metadataComplete = metadataComplete,
-        fetchedAt = now,
-    )
-}
+        }
 
 /**
  * Trakt reviews straight from Trakt, or mdblist's mirror of them as fallback.
@@ -243,7 +249,7 @@ fun buildDetailEntity(
  * overlay has no way to hide part of a text. So are one-line shouts; Trakt's
  * comments are mostly those, and they read as noise in a reviews row.
  */
-private fun traktReviews(comments: List<TraktCommentDto>?, info: MdbInfoDto?): List<Review> {
+internal fun traktReviews(comments: List<TraktCommentDto>?, info: MdbInfoDto?): List<Review> {
     val direct = comments.orEmpty()
         .asSequence()
         .filter { !it.spoiler && !it.comment.contains("[spoiler]", ignoreCase = true) }

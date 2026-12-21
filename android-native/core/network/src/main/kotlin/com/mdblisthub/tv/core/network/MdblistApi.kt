@@ -11,6 +11,8 @@ import com.mdblisthub.tv.core.network.dto.MdblistDroppedResponseDto
 import com.mdblisthub.tv.core.network.dto.MdblistDroppedWriteDto
 import com.mdblisthub.tv.core.network.dto.PlaybackSessionDto
 import com.mdblisthub.tv.core.network.dto.UpNextResponseDto
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import okhttp3.ResponseBody
 import retrofit2.Response
@@ -31,10 +33,24 @@ import retrofit2.http.Url
  * client has no such rule, so the proxy the web app needs simply does not
  * exist in this one.
  */
+@Serializable
+data class MdbRatingRequest(val ids: List<String>, val provider: String = "tmdb")
+
 interface MdblistApi {
 
+    @POST("rating/{type}/imdb")
+    suspend fun imdbRatings(
+        @Path("type") type: String,
+        @Query("apikey") apiKey: String,
+        @Body request: MdbRatingRequest,
+    ): JsonElement
+
+
     @GET("user")
-    suspend fun user(@Query("apikey") apiKey: String): MdbUserDto
+    suspend fun user(
+        @Query("apikey") apiKey: String,
+        @Header("Cache-Control") cacheControl: String? = null,
+    ): MdbUserDto
 
     @GET("lists/user")
     suspend fun lists(

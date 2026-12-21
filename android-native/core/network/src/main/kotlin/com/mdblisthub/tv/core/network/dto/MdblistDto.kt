@@ -10,6 +10,10 @@ data class MdbUserDto(
     val name: String? = null,
     @SerialName("avatar_url") val avatarUrl: String? = null,
     val plan: String? = null,
+    @SerialName("is_supporter") val isSupporter: Boolean? = null,
+    @SerialName("rate_limit") val rateLimit: Int? = null,
+    @SerialName("rate_limit_remaining") val rateLimitRemaining: Int? = null,
+    @SerialName("rate_limit_reset") val rateLimitReset: Long? = null,
 )
 
 @Serializable

@@ -17,6 +17,12 @@ android {
     kotlin { compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 }
 
+// Room emits named adapter classes beside database lambdas. Use named
+// lambdas for debug to avoid an incremental D8 class-name collision.
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().matching { it.name == "compileDebugKotlin" }.configureEach {
+    compilerOptions.freeCompilerArgs.addAll("-Xlambdas=class", "-Xsam-conversions=class")
+}
+
 // Exported schemas are what make a future migration reviewable in a diff.
 room { schemaDirectory("$projectDir/schemas") }
 

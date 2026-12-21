@@ -89,6 +89,7 @@ class DataGraph(context: Context) {
         syncStore = syncStore,
         stremioAccountStore = stremioAccountStore,
         databaseProvider = { database },
+        traffic = network.catalogTraffic,
     ) }
     val lists by lazy { ListsRepository(network.mdblist, session, database) }
     val addons: AddonsRepository by lazy {
@@ -112,6 +113,8 @@ class DataGraph(context: Context) {
             network.trakt,
             session,
             database,
+            scope,
+            network.catalogTraffic,
         )
     }
 
@@ -161,7 +164,10 @@ class DataGraph(context: Context) {
     val wikipedia by lazy { WikipediaRepository(network.wikipedia, network.tmdb, uiPreferences.language) }
     val trailers by lazy { TrailerRepository(network.imdb) }
     val recommendations by lazy {
-        RecommendationsRepository(network.mdblist, network.tmdb, media, session)
+        RecommendationsRepository(
+            network.mdblist, network.tmdb, media, session,
+            appContext.getSharedPreferences("recommendation-cache", Context.MODE_PRIVATE),
+        )
     }
 
     val scheduler by lazy { MetadataScheduler(appContext) }

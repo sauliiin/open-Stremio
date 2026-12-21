@@ -4,12 +4,22 @@ import com.mdblisthub.tv.core.network.dto.TmdbDetailDto
 import com.mdblisthub.tv.core.network.dto.TmdbPageDto
 import com.mdblisthub.tv.core.network.dto.TmdbPersonDto
 import com.mdblisthub.tv.core.network.dto.TmdbSeasonDto
+import com.mdblisthub.tv.core.network.dto.TmdbReviewsDto
+import retrofit2.http.Headers
 import com.mdblisthub.tv.core.network.dto.TmdbFindDto
 import retrofit2.http.GET
 import retrofit2.http.Path
 import retrofit2.http.Query
 
 interface TmdbApi {
+
+    @GET("{type}/{id}/reviews")
+    suspend fun reviews(
+        @Path("type") type: String,
+        @Path("id") id: Int,
+        @Query("api_key") apiKey: String,
+        @Query("language") language: String,
+    ): TmdbReviewsDto
 
     /**
      * One request for the whole detail screen. `append_to_response` is what
@@ -28,6 +38,7 @@ interface TmdbApi {
         @Query("include_video_language") videoLanguage: String,
     ): TmdbDetailDto
 
+    @Headers("Cache-Control: max-age=43200")
     @GET("tv/{id}/season/{season}")
     suspend fun season(
         @Path("id") tmdbId: Int,
@@ -37,6 +48,7 @@ interface TmdbApi {
     ): TmdbSeasonDto
 
     /** Titles TMDB pairs with this one — the "porque você assistiu" rows. */
+    @Headers("Cache-Control: max-age=43200")
     @GET("{type}/{id}/recommendations")
     suspend fun recommendations(
         @Path("type") type: String,
@@ -56,6 +68,7 @@ interface TmdbApi {
      * endpoint's weaker half, whereas this is a first page of comparable
      * standing.
      */
+    @Headers("Cache-Control: max-age=43200")
     @GET("{type}/{id}/similar")
     suspend fun similar(
         @Path("type") type: String,

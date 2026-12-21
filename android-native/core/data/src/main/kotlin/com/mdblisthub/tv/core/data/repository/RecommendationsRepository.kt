@@ -1,6 +1,14 @@
 package com.mdblisthub.tv.core.data.repository
 
+import android.content.SharedPreferences
 import com.mdblisthub.tv.core.model.CoreText
+import com.mdblisthub.tv.core.data.CachePolicy
+import com.mdblisthub.tv.core.network.AccountWrites
+import com.mdblisthub.tv.core.network.HttpClients
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import com.mdblisthub.tv.core.data.SessionStore
 import com.mdblisthub.tv.core.model.MediaItem
 import com.mdblisthub.tv.core.model.MediaType
@@ -34,6 +42,7 @@ class RecommendationsRepository(
     private val tmdbApi: TmdbApi,
     private val media: MediaRepository,
     private val session: SessionStore,
+    private val disk: SharedPreferences,
 ) {
     suspend fun becauseYouWatched(): List<RecommendationRow> = coroutineScope {
         val key = session.currentKey()
@@ -92,15 +101,24 @@ class RecommendationsRepository(
      * own, which is what keeps paging from doubling the cost of a launch.
      */
     private suspend fun watched(apiKey: String): List<Pair<MediaType, Int>> = watchedMutex.withLock {
-        val cached = watchedCache
-        if (cached != null && System.currentTimeMillis() - watchedFetchedAt < WATCHED_TTL_MS) {
+        val cached = watchedCache.takeIf { watchedAccount == apiKey }
+        val revision = AccountWrites.revision
+        if (cached != null && revision == watchedRevision &&
+            System.currentTimeMillis() - watchedFetchedAt < WATCHED_TTL_MS
+        ) {
             return@withLock cached
         }
 
-        val resolved = mdblistApi
-            .wholeBucket("${MDBLIST_ROOT}sync/watched", apiKey)
-            .watchedTitles()
+        val resolved = try {
+            mdblistApi.wholeBucket("${MDBLIST_ROOT}sync/watched", apiKey).watchedTitles()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return@withLock cached ?: throw e
+        }
 
+        watchedRevision = revision
+        watchedAccount = apiKey
         watchedCache = resolved
         watchedFetchedAt = System.currentTimeMillis()
         resolved
@@ -109,6 +127,8 @@ class RecommendationsRepository(
     private val watchedMutex = Mutex()
     private var watchedCache: List<Pair<MediaType, Int>>? = null
     private var watchedFetchedAt = 0L
+    private var watchedAccount: String? = null
+    private var watchedRevision = -1L
 
     /**
      * The bucket carries ids only, not a title — borrows the same detail
@@ -163,29 +183,48 @@ class RecommendationsRepository(
     private suspend fun candidates(
         seeds: List<Pair<MediaType, Int>>,
     ): Map<Pair<MediaType, Int>, List<TmdbSearchResultDto>> = candidatesMutex.withLock {
-        val cached = candidatesCache
-        if (cached != null &&
-            System.currentTimeMillis() - candidatesFetchedAt < WATCHED_TTL_MS &&
-            cached.keys.containsAll(seeds)
-        ) {
-            return@withLock cached
+        withContext(Dispatchers.IO) {
+            val language = ApiConfig.LANGUAGE
+            val saved = candidatesCache ?: disk.getString("candidates", null)?.let {
+                runCatching { HttpClients.json.decodeFromString<CandidateCache>(it) }.getOrNull()
+            }
+            val cached = saved?.takeIf { it.language == language }?.entries.orEmpty()
+            val now = System.currentTimeMillis()
+            val missing = seeds.filter { seed ->
+                val entry = cached[seed.key()]
+                entry == null || CachePolicy.isStale(entry.attemptedAt, CachePolicy.RECOMMENDATIONS_MS, now)
+            }
+            if (missing.isEmpty()) {
+                candidatesCache = saved
+                return@withContext seeds.associateWith { cached[it.key()]?.items.orEmpty() }
+            }
+            val replacements = coroutineScope {
+                missing.map { seed ->
+                    async {
+                        val previous = cached[seed.key()]
+                        val fresh = neighboursOf(seed)
+                        seed.key() to (fresh?.let { CandidateEntry(now, it) } ?: previous)
+                    }
+                }.map { it.await() }.toMap()
+            }
+            val entries = (cached + replacements.mapNotNull { (key, entry) ->
+                entry?.let { key to it }
+            }).entries.sortedByDescending { it.value.attemptedAt }.take(40).associate { it.toPair() }
+            val snapshot = CandidateCache(language, entries)
+            candidatesCache = snapshot
+            disk.edit().putString("candidates", HttpClients.json.encodeToString(CandidateCache.serializer(), snapshot)).apply()
+            seeds.associateWith { entries[it.key()]?.items.orEmpty() }
         }
-
-        val fetched = coroutineScope {
-            seeds
-                .map { seed -> async { seed to neighboursOf(seed) } }
-                .map { it.await() }
-                .toMap()
-        }
-
-        candidatesCache = fetched
-        candidatesFetchedAt = System.currentTimeMillis()
-        fetched
     }
 
+    @Serializable
+    private data class CandidateEntry(val attemptedAt: Long, val items: List<TmdbSearchResultDto>)
+
+    @Serializable
+    private data class CandidateCache(val language: String, val entries: Map<String, CandidateEntry>)
+
     private val candidatesMutex = Mutex()
-    private var candidatesCache: Map<Pair<MediaType, Int>, List<TmdbSearchResultDto>>? = null
-    private var candidatesFetchedAt = 0L
+    private var candidatesCache: CandidateCache? = null
 
     /**
      * One seed's pool: both TMDB neighbourhoods, merged.
@@ -200,19 +239,22 @@ class RecommendationsRepository(
      */
     private suspend fun neighboursOf(
         seed: Pair<MediaType, Int>,
-    ): List<TmdbSearchResultDto> = coroutineScope {
+    ): List<TmdbSearchResultDto>? = coroutineScope {
         val (type, tmdbId) = seed
         val recommended = async {
             runCatching {
                 tmdbApi.recommendations(type.tmdb, tmdbId, ApiConfig.TMDB_KEY, ApiConfig.LANGUAGE).results
-            }.getOrNull().orEmpty()
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         }
         val similar = async {
             runCatching {
                 tmdbApi.similar(type.tmdb, tmdbId, ApiConfig.TMDB_KEY, ApiConfig.LANGUAGE).results
-            }.getOrNull().orEmpty()
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         }
-        (recommended.await() + similar.await()).distinctBy { it.id }
+        val recs = recommended.await()
+        val neighbours = similar.await()
+        if (recs == null && neighbours == null) null
+        else (recs.orEmpty() + neighbours.orEmpty()).distinctBy { it.id }
     }
 
 }
@@ -347,6 +389,8 @@ private fun TmdbSearchResultDto.toMediaItem(fallbackType: MediaType): MediaItem 
         posterUrl = TmdbImages.url(posterPath, TmdbImages.POSTER_CARD),
         backdropUrl = TmdbImages.url(backdropPath, TmdbImages.BACKDROP_FANART),
         score = voteAverage.takeIf { it > 0 }?.let { (it * 10).roundToInt() },
+        tmdbScore = voteAverage.takeIf { it > 0 }?.let { (it * 10).roundToInt() },
+        releaseDate = releaseDate ?: firstAirDate,
     )
 }
 
