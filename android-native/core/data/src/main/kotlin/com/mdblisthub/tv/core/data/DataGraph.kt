@@ -35,6 +35,7 @@ import com.mdblisthub.tv.core.database.HubDatabase
 import com.mdblisthub.tv.core.model.MediaItem
 import com.mdblisthub.tv.core.network.NetworkModule
 import com.mdblisthub.tv.core.network.TraktTokens
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -79,6 +80,8 @@ class DataGraph(context: Context) {
     val traktTokenStore = TraktTokenStore(appContext)
     val simklTokenStore = SimklTokenStore(appContext)
 
+    private val homeFeedCache = HomeFeedCache(File(appContext.filesDir, "home-feeds.json"))
+
     val traktAuth by lazy { TraktAuthRepository(network.traktAuth, network.trakt, traktTokenStore) }
     val simklAuth by lazy { SimklAuthRepository(network.simkl, simklTokenStore) }
 
@@ -90,6 +93,7 @@ class DataGraph(context: Context) {
         stremioAccountStore = stremioAccountStore,
         databaseProvider = { database },
         traffic = network.catalogTraffic,
+        forgetAccountCache = homeFeedCache::clear,
     ) }
     val lists by lazy { ListsRepository(network.mdblist, session, database) }
     val addons: AddonsRepository by lazy {
@@ -131,6 +135,7 @@ class DataGraph(context: Context) {
         preferences = uiPreferences,
         session = session,
         media = media,
+        cache = homeFeedCache,
     ) }
     val stremioAccount by lazy { StremioAccountRepository(
         network.stremioAccount,

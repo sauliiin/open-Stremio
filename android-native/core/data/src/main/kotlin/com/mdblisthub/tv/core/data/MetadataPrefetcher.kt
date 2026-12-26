@@ -26,38 +26,49 @@ import java.util.concurrent.ConcurrentHashMap
  * Cancelling the pending warm on each new focus means only the card actually
  * landed on is ever fetched.
  */
-class MetadataPrefetcher(
-    private val media: MediaRepository,
+class MetadataPrefetcher internal constructor(
     private val scope: CoroutineScope,
+    private val settleMs: Long,
+    private val fetch: suspend (MediaType, Int) -> Result<Unit>,
 ) {
+    constructor(media: MediaRepository, scope: CoroutineScope) :
+        this(scope, SETTLE_MS, { type, tmdbId -> media.ensureDetail(type, tmdbId) })
+
     private val warmed = ConcurrentHashMap<String, Long>()
     private val permits = Semaphore(MAX_IN_FLIGHT)
 
-    /** Only the most recent focus is ever waiting; the rest are cancelled. */
+    /**
+     * Only the most recent focus is ever waiting; the rest are cancelled.
+     *
+     * This covers the wait alone. A fetch that has started runs to its end:
+     * its requests are already spent, and dropping them only meant paying for
+     * them again when focus came back.
+     */
     private var pending: Job? = null
 
-    fun prefetch(type: MediaType, tmdbId: Int): Job? {
+    fun prefetch(type: MediaType, tmdbId: Int) {
+        // First, even when this title turns out to be warm already: the card
+        // that was waiting has lost focus either way.
+        pending?.cancel()
+
         val key = "${type.mdblist}:$tmdbId"
         val last = warmed[key]
-        if (last != null && System.currentTimeMillis() - last < REWARM_MS) return null
+        if (last != null && System.currentTimeMillis() - last < REWARM_MS) return
 
-        pending?.cancel()
-        val job = scope.launch {
-            delay(SETTLE_MS)
-
-            // Claimed only once the focus actually held, so a card swept past
-            // is not recorded as warmed and can still be fetched later.
-            warmed[key] = System.currentTimeMillis()
-            pruneIfCrowded()
-
-            permits.withPermit {
-                // A failure here is not worth reporting: the detail screen
-                // will ask again and surface its own error if it matters.
-                media.ensureDetail(type, tmdbId)
-            }
+        pending = scope.launch {
+            delay(settleMs)
+            scope.launch { warm(key, type, tmdbId) }
         }
-        pending = job
-        return job
+    }
+
+    private suspend fun warm(key: String, type: MediaType, tmdbId: Int) {
+        // Claimed up front so a second visit does not fetch alongside this
+        // one, and given back if it fails so that a later visit can retry.
+        warmed[key] = System.currentTimeMillis()
+        pruneIfCrowded()
+        // A failure is not worth reporting: the detail screen will ask again
+        // and surface its own error if it matters.
+        if (permits.withPermit { fetch(type, tmdbId) }.isFailure) warmed.remove(key)
     }
 
     /**

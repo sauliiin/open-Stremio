@@ -1,6 +1,7 @@
 package com.mdblisthub.tv
 
 import android.app.Activity
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 
 /**
@@ -17,3 +18,11 @@ import androidx.compose.runtime.staticCompositionLocalOf
  * must read the Activity from here rather than from the context.
  */
 val LocalHostActivity = staticCompositionLocalOf<Activity?> { null }
+
+/**
+ * Whether the opening video is still covering the app.
+ *
+ * The screen under it is composed, loaded and focused the whole time, so
+ * anything timed from "the viewer arrived" has to wait for this to drop.
+ */
+val LocalIntroPlaying = compositionLocalOf { false }

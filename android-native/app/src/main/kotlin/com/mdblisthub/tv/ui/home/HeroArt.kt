@@ -20,11 +20,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -264,7 +264,11 @@ private fun BackdropDissolve(
                     },
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer { alpha = layer.alpha.value },
+                        .graphicsLayer {
+                            // A single picture fades the same without a buffer.
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                            alpha = layer.alpha.value
+                        },
                 )
             }
         }
@@ -379,7 +383,7 @@ private fun HeroEdgeVeil(modifier: Modifier = Modifier) {
     val background = HubColors.Background
 
     Box(
-        modifier.drawWithCache {
+        modifier.bakedVeil { size ->
             val leftFadeEndX = size.width * 0.58f
             // Keep the image clear farther down its right-hand side. Starting
             // this veil halfway up made the feather read as a dark right edge
@@ -407,17 +411,15 @@ private fun HeroEdgeVeil(modifier: Modifier = Modifier) {
                 startY = bottomFadeStartY,
                 endY = size.height,
             )
-            onDrawBehind {
-                drawRect(
-                    brush = left,
-                    size = Size(leftFadeEndX, size.height),
-                )
-                drawRect(
-                    brush = bottom,
-                    topLeft = Offset(0f, bottomFadeStartY),
-                    size = Size(size.width, size.height - bottomFadeStartY),
-                )
-            }
+            drawRect(
+                brush = left,
+                size = Size(leftFadeEndX, size.height),
+            )
+            drawRect(
+                brush = bottom,
+                topLeft = Offset(0f, bottomFadeStartY),
+                size = Size(size.width, size.height - bottomFadeStartY),
+            )
         },
     )
 }

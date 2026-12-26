@@ -43,6 +43,9 @@ class NetworkModule(context: Context) {
 
     val imageClient: OkHttpClient by lazy { HttpClients.images(metadataClient, catalogTraffic) }
 
+    /** For artwork nobody is looking at yet. See [HttpClients.backgroundImages]. */
+    val backgroundImageClient: OkHttpClient by lazy { HttpClients.backgroundImages(imageClient) }
+
     private val converter by lazy { json.asConverterFactory("application/json".toMediaType()) }
 
     val mdblist: MdblistApi by lazy { retrofit(ApiConfig.MDBLIST_BASE, catalogClient).create() }

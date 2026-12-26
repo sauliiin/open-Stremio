@@ -52,6 +52,8 @@ class AuthRepository(
     private val stremioAccountStore: StremioAccountStore,
     private val databaseProvider: () -> HubDatabase,
     private val traffic: com.mdblisthub.tv.core.network.CatalogTraffic,
+    /** Deletes whatever is cached about the account outside the database. */
+    private val forgetAccountCache: () -> Unit,
 ) {
     private val api: MdblistApi get() = apiProvider()
     private val syncApi: SyncApi get() = syncApiProvider()
@@ -326,10 +328,12 @@ class AuthRepository(
         "${ApiConfig.FIREBASE_BASE}${ApiConfig.FIREBASE_USERS_ROOT}/$uid/profile.json"
 
     private suspend fun clearMdblistData() = withContext(Dispatchers.IO) {
+        forgetAccountCache()
         database.clearMdblistAccountData()
     }
 
     private suspend fun clearAllData() = withContext(Dispatchers.IO) {
+        forgetAccountCache()
         database.clearAllTables()
     }
 }

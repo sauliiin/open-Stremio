@@ -2,15 +2,17 @@ package com.mdblisthub.tv.ui.home
 
 import androidx.compose.ui.draw.clipToBounds
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import com.mdblisthub.tv.core.ui.component.LocalPosterRating
-import com.mdblisthub.tv.core.ui.component.LocalRowFocusNeighbors
+import com.mdblisthub.tv.core.ui.component.LocalCardWarmup
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.async
 import androidx.compose.runtime.MutableState
 import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.verticalScroll
 
@@ -28,6 +30,7 @@ import androidx.compose.ui.util.lerp
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +48,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
@@ -68,13 +72,20 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
@@ -92,6 +103,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import androidx.compose.ui.res.stringResource
 import com.mdblisthub.tv.LocalHostActivity
+import com.mdblisthub.tv.LocalIntroPlaying
 import com.mdblisthub.tv.R
 import com.mdblisthub.tv.core.data.DataGraph
 import com.mdblisthub.tv.core.model.MediaItem
@@ -114,9 +126,7 @@ import com.mdblisthub.tv.core.ui.theme.HubDimens
 import com.mdblisthub.tv.core.ui.theme.HubMotion
 import com.mdblisthub.tv.core.model.MediaDetail
 import com.mdblisthub.tv.core.model.HubThemeVariant
-import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
 import com.mdblisthub.tv.ui.component.AnimatedOpenStreamTitle
 import com.mdblisthub.tv.ui.component.HubButton
 import com.mdblisthub.tv.ui.component.MediaOptionsDialog
@@ -417,7 +427,7 @@ fun HomeScreen(
     val watchedIds by viewModel.watchedIds.collectAsStateWithLifecycle()
     val watchedEpisodes by viewModel.watchedEpisodes.collectAsStateWithLifecycle()
     val initialSyncComplete by viewModel.initialSyncComplete.collectAsStateWithLifecycle()
-    val mdblistLinked by graph.auth.mdblistLinked.collectAsStateWithLifecycle(initialValue = false)
+    val localRows by viewModel.localRows.collectAsStateWithLifecycle()
     val deletedListIds by graph.session.deletedListIds.collectAsStateWithLifecycle(initialValue = emptySet())
     val scope = rememberCoroutineScope()
     val hostActivity = LocalHostActivity.current
@@ -484,10 +494,16 @@ fun HomeScreen(
         !HubColors.isPrimefly &&
         !isNormalTheme
     val hasResumeItem = resumePoints.isNotEmpty() && !isEditMode
-    val homeListState = rememberLazyListState()
+    // One shelf each way stays composed, so the shelf a press moves to is
+    // already built when the scroll starts.
+    val homeListState = rememberLazyListState(
+        cacheWindow = remember { LazyLayoutCacheWindow(ahead = SHELF_CACHE, behind = SHELF_CACHE) },
+    )
     var lastFocusedListItemIndex by remember { mutableStateOf<Int?>(null) }
     val heroPrimaryFocusRequester = remember { FocusRequester() }
     var lastContentFocusWasSpotlight by remember { mutableStateOf(false) }
+    var railFocused by remember { mutableStateOf(false) }
+    val contentFocusRequester = remember { FocusRequester() }
     // Saveable so that coming back from a title lands on the same layout it
     // left — the focused-title hero over its shelf strip — instead of replaying
     // the spotlight's exit under the card that is taking focus back.
@@ -500,10 +516,16 @@ fun HomeScreen(
     }
     var spotlightExitPending by spotlightExitState
     val usesFocusedShelfHero = HubColors.isNetflixLayout || HubColors.isPrimefly
-    // Remembered: a fresh function reference per recomposition would change
-    // the composition local below and recompose every row under it.
-    val warmHeroNeighbors = remember(viewModel, usesFocusedShelfHero) {
-        if (usesFocusedShelfHero) viewModel::warmHeroNeighbors else { _: List<MediaItem> -> }
+    val heroFollowsFocus by rememberUpdatedState(usesFocusedShelfHero || !hasSpotlightHero)
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    // Remembered: a fresh instance per recomposition would change the
+    // composition local below and recompose every row under it.
+    val homeWarmup = remember(viewModel, appContext) {
+        viewModel.homeWarmup(
+            context = appContext,
+            showsHero = { heroFollowsFocus },
+            landscapeCards = { HubColors.isPrimefly },
+        )
     }
     val showFocusedHeroForRows = hasSpotlightHero &&
         usesFocusedShelfHero &&
@@ -595,6 +617,16 @@ fun HomeScreen(
     // hero is where focus should start on every one of them.
     LaunchedEffect(isNormalTheme, hasSpotlightHero) {
         initialNormalFocusPending = (isNormalTheme || hasSpotlightHero) && !returnFocusPending
+        // The hero held focus while it loaded and turned out to have nothing
+        // to show. NORMAL sends focus to its first card through the flag
+        // above; the other themes have no such path.
+        if (
+            !hasSpotlightHero && !isNormalTheme && !isEditMode &&
+            lastContentFocusWasSpotlight && !railFocused
+        ) {
+            lastContentFocusWasSpotlight = false
+            runCatching { contentFocusRequester.requestFocus() }
+        }
     }
 
     // The saved row may be gone by the time the screen is back — deleted,
@@ -722,7 +754,6 @@ fun HomeScreen(
     var optionTarget by remember { mutableStateOf<HomeOptionTarget?>(null) }
     val emptyStateFocusRequester = remember { FocusRequester() }
     val railFocusRequester = remember { FocusRequester() }
-    val contentFocusRequester = remember { FocusRequester() }
     /**
      * Holds the row list still across a trip to the side rail.
      *
@@ -740,7 +771,6 @@ fun HomeScreen(
      * requests arrive after the rail has already given up focus.
      */
     val pinnedForRail = remember { mutableStateOf(false) }
-    var railFocused by remember { mutableStateOf(false) }
     var railReturnListPosition by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     /**
      * The row focus should come back to, named for the list's `enter` below.
@@ -758,6 +788,59 @@ fun HomeScreen(
         (if (hasSpotlightHero) 1 else 0) + (if (hasHeroItem) 1 else 0)
     val homeRowsStartIndex = shelfLeadingItemCount + (if (hasResumeItem) 1 else 0)
     val becauseYouWatchedStartIndex = homeRowsStartIndex + homeRows.size
+
+    // A Down pressed in the first moments is held until the shelf it is aimed
+    // at has cards, instead of skipping to whichever shelf loaded first.
+    val focusManager = LocalFocusManager.current
+    var firstShelfReady by remember { mutableStateOf(false) }
+    var downHeld by remember { mutableStateOf(false) }
+    LaunchedEffect(homeRows, hasResumeItem, initialSyncComplete) {
+        if (firstShelfReady) return@LaunchedEffect
+        if (!initialSyncComplete) {
+            snapshotFlow {
+                val drawn = homeListState.layoutInfo.visibleItemsInfo
+                    .mapNotNullTo(HashSet()) { row -> row.key.takeIf { row.size > 0 } }
+                firstShelfSettled(
+                    sequence {
+                        if (hasResumeItem) {
+                            yield(if (RESUME_ROW_KEY in drawn) ShelfState.HAS_CARDS else ShelfState.LOADING)
+                        }
+                        homeRows.forEach { row ->
+                            yield(
+                                when {
+                                    row.listKey in drawn -> ShelfState.HAS_CARDS
+                                    row.isKnownEmpty() -> ShelfState.EMPTY
+                                    else -> ShelfState.LOADING
+                                },
+                            )
+                        }
+                    },
+                )
+            }.first { it }
+        }
+        firstShelfReady = true
+    }
+    LaunchedEffect(downHeld, firstShelfReady) {
+        if (!downHeld) return@LaunchedEffect
+        // Past this the press goes to whatever is there: a dead network must
+        // not lock the viewer in the hero.
+        if (!firstShelfReady) delay(FIRST_SHELF_WAIT_MS)
+        firstShelfReady = true
+        downHeld = false
+        focusManager.moveFocus(FocusDirection.Down)
+    }
+
+    LaunchedEffect(homeWarmup) {
+        viewModel.focused.collect { homeWarmup.onFocusMoved() }
+    }
+    LaunchedEffect(homeRows, homeRowsStartIndex, isEditMode, homeWarmup) {
+        if (isEditMode) return@LaunchedEffect
+        snapshotFlow { lastFocusedListItemIndex }.collectLatest { focusedIndex ->
+            // Before anything below the spotlight is focused, the first row is next.
+            val next = focusedIndex?.let { (it - homeRowsStartIndex + 1).coerceAtLeast(0) } ?: 0
+            viewModel.loadRowsAhead(homeRows.drop(next).take(ROWS_AHEAD), homeWarmup::onRowAhead)
+        }
+    }
 
     LaunchedEffect(railFocused) {
         if (!railFocused && pinnedForRail.value) {
@@ -1098,14 +1181,17 @@ fun HomeScreen(
      * so walking into the menu and back out is deliberately not an arrival.
      */
     var clockVisible by remember { mutableStateOf(true) }
-    LaunchedEffect(clockEnabled, clockHomeAutoHide, screenHasFocus) {
+    val introPlaying = LocalIntroPlaying.current
+    LaunchedEffect(clockEnabled, clockHomeAutoHide, screenHasFocus, introPlaying) {
         clockVisible = true
-        if (!clockEnabled || !clockHomeAutoHide || !screenHasFocus) return@LaunchedEffect
+        if (!clockEnabled || !clockHomeAutoHide || !screenHasFocus || introPlaying) return@LaunchedEffect
         delay(HOME_CLOCK_VISIBLE_MS)
         clockVisible = false
     }
 
-    BackHandler {
+    // Off under the opening video, where Back means "skip it": this handler is
+    // registered after the video's own and would otherwise win.
+    BackHandler(enabled = !introPlaying) {
         if (railFocused) {
             hostActivity?.finish()
         } else {
@@ -1249,80 +1335,55 @@ fun HomeScreen(
                 },
             )
 
-            if (!mdblistLinked && lists.isEmpty() && feeds.isEmpty() && resumePoints.isEmpty() && extraCatalogs.isEmpty()) {
-                LaunchedEffect(Unit) {
-                    emptyStateFocusRequester.requestFocus()
-                }
-                Column(
-                    modifier = Modifier.fillMaxSize().padding(48.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
-                ) {
-                    Text(
-                        stringResource(R.string.home_empty_title),
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = HubColors.Text,
-                    )
-                    Text(
-                        stringResource(R.string.home_empty_desc),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = HubColors.TextDim,
-                    )
-                    HubButton(
-                        text = stringResource(R.string.home_empty_button),
-                        primary = true,
-                        onClick = onOpenAddons,
-                        modifier = Modifier.focusRequester(emptyStateFocusRequester),
-                    )
-                }
-                return@content
-            }
-
-            // Gated on the sync flag, not on the row lists. The old condition
-            // was `lists.isNotEmpty() && allLists.isEmpty()`, and `lists` is
-            // `allLists` with the hidden ones filtered out — a subset can
-            // never be non-empty while its superset is empty, so this branch
-            // was unreachable and the message never appeared once.
-            if (!initialSyncComplete && allLists.isEmpty()) {
-                LoadingScreen(message = stringResource(R.string.home_syncing))
-            }
-
             if (lists.isEmpty() && feeds.isEmpty() && resumePoints.isEmpty() && extraCatalogs.isEmpty()) {
-                val hasHiddenRows = allLists.isNotEmpty() || allFeeds.isNotEmpty() || allAddonCatalogs.isNotEmpty()
-                LaunchedEffect(hasHiddenRows) { emptyStateFocusRequester.requestFocus() }
+                val emptyHome = emptyHomeState(localRows, initialSyncComplete)
+                LaunchedEffect(emptyHome) { emptyStateFocusRequester.requestFocus() }
+                if (emptyHome == EmptyHome.LOADING) {
+                    // Focusable, so that the remote has somewhere to be: a
+                    // press with nothing focused leaves the app.
+                    LoadingScreen(
+                        message = stringResource(R.string.home_syncing),
+                        modifier = Modifier.focusRequester(emptyStateFocusRequester).focusable(),
+                    )
+                    return@content
+                }
+                val allHidden = emptyHome == EmptyHome.ALL_HIDDEN
+                val (title, description) = when (emptyHome) {
+                    EmptyHome.UNLINKED -> R.string.home_empty_title to R.string.home_empty_desc
+                    EmptyHome.ALL_HIDDEN -> R.string.home_no_visible_rows to R.string.home_no_visible_rows_desc
+                    else -> R.string.home_no_lists to R.string.home_no_lists_desc
+                }
                 Column(
                     modifier = Modifier.fillMaxSize().padding(48.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
                 ) {
                     Text(
-                        stringResource(
-                            if (hasHiddenRows) R.string.home_no_visible_rows else R.string.home_no_lists,
-                        ),
+                        stringResource(title),
                         style = MaterialTheme.typography.headlineSmall,
                         color = HubColors.Text,
                     )
                     Text(
-                        stringResource(
-                            if (hasHiddenRows) {
-                                R.string.home_no_visible_rows_desc
-                            } else {
-                                R.string.home_no_lists_desc
-                            },
-                        ),
+                        stringResource(description),
                         style = MaterialTheme.typography.bodyLarge,
                         color = HubColors.TextDim,
                     )
                     HubButton(
                         text = stringResource(
-                            if (hasHiddenRows) R.string.home_edit_lists else R.string.home_empty_button,
+                            if (allHidden) R.string.home_edit_lists else R.string.home_empty_button,
                         ),
                         primary = true,
-                        onClick = if (hasHiddenRows) viewModel::toggleEditMode else onOpenAddons,
+                        onClick = if (allHidden) viewModel::toggleEditMode else onOpenAddons,
                         modifier = Modifier.focusRequester(emptyStateFocusRequester),
                     )
                 }
                 return@content
+            }
+
+            // Gated on the sync flag, not on the visible rows: `lists` is
+            // `allLists` with the hidden ones filtered out.
+            if (!initialSyncComplete && allLists.isEmpty()) {
+                LoadingScreen(message = stringResource(R.string.home_syncing))
             }
 
             Column(
@@ -1395,7 +1456,7 @@ fun HomeScreen(
 
                 CompositionLocalProvider(
                     LocalBringIntoViewSpec provides rowPivotScroll,
-                    LocalRowFocusNeighbors provides warmHeroNeighbors,
+                    LocalCardWarmup provides homeWarmup,
                     LocalPosterRating provides remember(graph) { graph.media::observeHomeRating },
                 ) {
                     LazyColumn(
@@ -1477,8 +1538,7 @@ fun HomeScreen(
                                 SpotlightHeroBlock(
                                     viewModel = viewModel,
                                     onOpenTitle = onOpenTitle,
-                                    requestInitialFocus = initialNormalFocusPending &&
-                                        spotlight.isNotEmpty(),
+                                    requestInitialFocus = initialNormalFocusPending,
                                     onInitialFocusHandled = onInitialNormalFocusHandled,
                                     primaryFocusRequester = heroPrimaryFocusRequester,
                                     modifier = Modifier
@@ -1494,7 +1554,15 @@ fun HomeScreen(
                                             scaleX = lerp(HERO_SCALE_FROM, 1f, spotlightHeroAlpha)
                                             scaleY = lerp(HERO_SCALE_FROM, 1f, spotlightHeroAlpha)
                                         }
+                                        .onPreviewKeyEvent { event ->
+                                            if (event.type != KeyEventType.KeyDown) {
+                                                return@onPreviewKeyEvent false
+                                            }
+                                            downHeld = event.key == Key.DirectionDown && !firstShelfReady
+                                            downHeld
+                                        }
                                         .onFocusChanged { focus ->
+                                            if (!focus.hasFocus) downHeld = false
                                             if (focus.hasFocus) {
                                                 lastContentFocusWasSpotlight = true
                                                 returnFocusRowKey = null
@@ -1963,6 +2031,13 @@ private val HomeMediaRow.listKey: String
         is HomeMediaRow.Stremio -> "addon-catalog-${catalogRowIdentity(catalog)}"
     }
 
+/** Whether this row is already known to have nothing to show, as opposed to still loading. */
+private fun HomeMediaRow.isKnownEmpty(): Boolean = when (this) {
+    is HomeMediaRow.Feed -> feed.loaded && feed.items.isEmpty()
+    is HomeMediaRow.Mdblist -> list.itemCount == 0
+    is HomeMediaRow.Stremio -> false
+}
+
 /** Returns the source MDBList id only for manifests generated by its catalog bridge. */
 private fun AddonCatalog.mdblistMirrorListId(): Long? {
     val uri = runCatching { java.net.URI(addonBase) }.getOrNull() ?: return null
@@ -2214,9 +2289,9 @@ private data class HeroPanelSnapshot(
  * Only then does [target] — what the backdrop draws — move to it. [shown] —
  * what the text draws — follows on [HeroArt]'s own report that the new picture
  * has started to dissolve in, so the text cannot get ahead of the art even
- * when decoding it takes a moment longer on a slow box. The rows warm their
- * neighbouring cards ([HomeViewModel.warmHeroNeighbors]), which is what makes
- * all of this usually finish within the settle itself.
+ * when decoding it takes a moment longer on a slow box. [HomeWarmup] readies
+ * the cards around focus, which is what makes all of this usually finish
+ * within the settle itself.
  */
 @Composable
 private fun SettledHeroGate(
@@ -2244,7 +2319,7 @@ private fun SettledHeroGate(
             withTimeoutOrNull(HERO_IMAGE_WAIT_MS) {
                 coroutineScope {
                     listOfNotNull(detail?.logoUrl, backdrop)
-                        .map { url -> async { preloadHeroImage(context, url) } }
+                        .map { url -> async { decodeHeroImage(context, url) } }
                         .awaitAll()
                 }
             }
@@ -2271,8 +2346,8 @@ private fun SettledHeroGate(
         }
 
         val details = viewModel.heroDetail(focusedItem)
-        val first = if (focusedItem.tmdbId > 0) {
-            withTimeoutOrNull(HERO_DETAIL_WAIT_MS) { details.filterNotNull().first() }
+        val first = if (focusedItem.tmdbId > 0 || focusedItem.imdbId != null) {
+            withTimeoutOrNull(HERO_DETAIL_WAIT_MS) { details.filterNotNull().firstOrNull() }
         } else {
             null
         }
@@ -2295,24 +2370,6 @@ private fun SettledHeroGate(
         target.value = refreshed
         if (shown.value?.item?.key == refreshed.item.key) shown.value = refreshed
     }
-}
-
-/** Fetches and decodes [url] into Coil's caches, without drawing it anywhere. */
-private suspend fun preloadHeroImage(context: android.content.Context, url: String) {
-    val metrics = context.resources.displayMetrics
-    SingletonImageLoader.get(context).execute(
-        ImageRequest.Builder(context)
-            .data(url)
-            // Never larger than the screen: fanart.tv originals can be 4K.
-            .size(metrics.widthPixels, metrics.heightPixels)
-            // Inexact, or Coil *upscales* a w1280 backdrop to the full 4K
-            // screen — slow, and a bitmap the hero's own `AsyncImage` (itself
-            // inexact) then can't reuse, so it decoded everything twice. This
-            // keeps the source size, which that request takes straight from
-            // the memory cache.
-            .precision(coil3.size.Precision.INEXACT)
-            .build(),
-    )
 }
 
 /**
@@ -2470,16 +2527,14 @@ private fun HeroMetadataRow(
         listOfNotNull(
             airDate,
             episodeCode,
-            item.genres.firstOrNull()?.takeIf { it.isNotBlank() }
-                ?: detail?.genres?.firstOrNull()?.takeIf { it.isNotBlank() },
+            heroGenres(item, detail).firstOrNull(),
             (item.runtimeMinutes ?: detail?.runtimeMinutes)?.let { runtimeLabel(it) },
         )
     } else {
         listOfNotNull(
             detail?.releaseDate?.let { formatReleaseDate(it, language) }
                 ?: (item.year ?: detail?.year)?.toString(),
-            item.genres.firstOrNull()?.takeIf { it.isNotBlank() }
-                ?: detail?.genres?.firstOrNull()?.takeIf { it.isNotBlank() },
+            heroGenres(item, detail).firstOrNull(),
             (item.runtimeMinutes ?: detail?.runtimeMinutes)?.let { runtimeLabel(it) },
         )
     }
@@ -2523,6 +2578,12 @@ private fun HeroMetadataRow(
  */
 private const val FOCUS_FALLBACK_MS = 15_000L
 
+/** About one shelf, heading included. */
+private val SHELF_CACHE = 220.dp
+
+/** The longest an early Down waits for the first shelf. */
+private const val FIRST_SHELF_WAIT_MS = 1_500L
+
 /** Long enough for the rail's width animation to give focus something to land on. */
 /** How long the home's clock stays up before auto-hide fades it out. */
 private const val HOME_CLOCK_VISIBLE_MS = 5_000L
@@ -2536,6 +2597,9 @@ private const val POLL_MS = 1_000L
 private const val RETURN_FOCUS_TIMEOUT_MS = 2_000L
 
 private const val RESUME_ROW_KEY = "resume"
+
+/** Rows below the focused one kept loaded; three presses is about as fast as anyone reads. */
+private const val ROWS_AHEAD = 3
 
 
 /**

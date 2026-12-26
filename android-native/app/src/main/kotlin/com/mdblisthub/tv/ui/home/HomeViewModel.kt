@@ -141,6 +141,20 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
     val resumePoints: StateFlow<List<ResumePoint>> = graph.playback.resumePoints
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /** What the local stores hold, read whole rather than row by row. See [emptyHomeState]. */
+    internal val localRows: StateFlow<LocalRows?> = kotlinx.coroutines.flow.combine(
+        graph.auth.mdblistLinked,
+        graph.lists.observeLists(),
+        graph.homeFeeds.observeFeeds(),
+        graph.addons.observeCatalogs(),
+    ) { linked, lists, feeds, catalogs ->
+        LocalRows(
+            linked = linked,
+            any = lists.isNotEmpty() || feeds.isNotEmpty() || catalogs.isNotEmpty(),
+            visible = lists.any { !it.hidden } || feeds.any { !it.hidden } || catalogs.any { !it.hidden },
+        )
+    }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     val watchedIds: StateFlow<Set<Int>> = graph.library.observeBucket(com.mdblisthub.tv.core.model.LibraryBucket.WATCHED)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
@@ -377,43 +391,18 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
      * to the poster there means a portrait image stretched to cover a
      * full-bleed landscape panel — soft to the point of looking broken.
      *
-     * This instead watches the *cached detail* for whatever is focused right
-     * now, which [MetadataPrefetcher] is already warming on the same focus
-     * event for the "open feels instant" reason. The poster fallback still
-     * covers the gap before that detail lands; once it does, the fanart
-     * upgrades to the real backdrop in place.
+     * This instead watches [heroDetail], whose backdrop the card's own artwork
+     * lookup has normally answered before focus arrives.
      */
     val focusedBackdropUrl: StateFlow<String?> = settledFocus
         .flatMapLatest { item ->
-            if (item == null) {
-                flowOf(null)
-            } else if (item.tmdbId <= 0) {
-                flowOf(item.backdropUrl)
-            } else {
-                graph.media.observeDetail(item.type, item.tmdbId)
-                    .flatMapLatest { detail ->
-                        val url = detail?.backdropUrl ?: item.backdropUrl
-                        if (url != null) {
-                            flowOf<String?>(url)
-                        } else {
-                            kotlinx.coroutines.flow.flow {
-                                emit(graph.media.getFanartBackdropUrl(item.type, item.tmdbId))
-                            }
-                        }
-                    }
-            }
+            if (item == null) flowOf(null) else heroDetail(item).map { heroBackdropFor(item, it) }
         }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val focusedDetail: StateFlow<com.mdblisthub.tv.core.model.MediaDetail?> = settledFocus
-        .flatMapLatest { item ->
-            if (item == null || item.tmdbId <= 0) {
-                flowOf(null)
-            } else {
-                graph.media.observeDetail(item.type, item.tmdbId)
-            }
-        }
+        .flatMapLatest { item -> if (item == null) flowOf(null) else heroDetail(item) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /**
@@ -827,13 +816,13 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
     }
 
     /**
-     * One title's own detail, straight from Room — unlike [focusedDetail],
-     * which is settled and keyed to whatever happens to be focused. The
-     * focused-shelf hero pairs this with the exact card it was asked for, so
-     * a late detail can never be drawn under the wrong title.
+     * What the hero shows for one title — unlike [focusedDetail], which is
+     * settled and keyed to whatever happens to be focused. The focused-shelf
+     * hero pairs this with the exact card it was asked for, so a late answer
+     * can never be drawn under the wrong title.
      */
     fun heroDetail(item: MediaItem): Flow<com.mdblisthub.tv.core.model.MediaDetail?> =
-        if (item.tmdbId <= 0) flowOf(null) else graph.media.observeDetail(item.type, item.tmdbId)
+        graph.media.observeHero(item)
 
     /** The same backdrop choice as [focusedBackdropUrl], for one known title. */
     suspend fun heroBackdropFor(
@@ -849,30 +838,32 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
             it.season == episode.seasonNumber && it.episode == episode.episodeNumber
         } == true
 
-    private var heroNeighborWarm: Job? = null
+    /** Readies cards ahead of focus; it outlives the screen's own recompositions. */
+    internal fun homeWarmup(
+        context: android.content.Context,
+        showsHero: () -> Boolean,
+        landscapeCards: () -> Boolean,
+    ) = HomeWarmup(context, graph, viewModelScope, showsHero, landscapeCards)
 
     /**
-     * Readies the cards either side of the one just focused — detail, then
-     * clearlogo and backdrop — so the next press finds the whole hero already
-     * cached and can change the moment focus settles, instead of starting a
-     * metadata round trip and two downloads only then.
-     *
-     * Only once the viewer has actually stopped ([HERO_NEIGHBOR_SETTLE_MS],
-     * cancelled by every move): a sweep along a row warms nothing, which is
-     * the same courtesy to mdblist's rate limit the prefetcher extends.
+     * Loads the rows the viewer is about to scroll to, so that they arrive
+     * with their cards rather than filling in on screen.
      */
-    fun warmHeroNeighbors(items: List<MediaItem>) {
-        heroNeighborWarm?.cancel()
-        if (items.isEmpty()) return
-        heroNeighborWarm = viewModelScope.launch {
-            delay(HERO_NEIGHBOR_SETTLE_MS)
-            for (item in items) {
-                if (item.tmdbId <= 0) continue
-                graph.media.ensureDetail(item.type, item.tmdbId)
-                val detail = graph.media.cachedDetail(item.type, item.tmdbId)
-                val urls = listOfNotNull(detail?.logoUrl, detail?.backdropUrl ?: item.backdropUrl)
-                if (urls.isNotEmpty()) graph.imageWarmer.warm(urls)
-            }
+    internal suspend fun loadRowsAhead(rows: List<HomeMediaRow>, onItems: (List<MediaItem>) -> Unit) {
+        coroutineScope {
+            rows.forEach { row -> launch { onItems(firstItemsOf(row)) } }
+        }
+    }
+
+    private suspend fun firstItemsOf(row: HomeMediaRow): List<MediaItem> = when (row) {
+        is HomeMediaRow.Feed -> row.feed.items.map { it.media }
+        is HomeMediaRow.Mdblist -> {
+            ensureItems(row.list.id)
+            graph.lists.observeItems(row.list.id).first { it.isNotEmpty() }
+        }
+        is HomeMediaRow.Stremio -> {
+            ensureCatalog(row.catalog)
+            itemsForCatalog(row.catalog).first { it.isNotEmpty() }.map { it.media }
         }
     }
 
@@ -1055,15 +1046,10 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
 
     private companion object {
         /**
-         * Matched to the prefetcher's own settle delay: the fanart wants the
-         * detail row that focus-warming is fetching, so waiting the same
-         * beat means the backdrop usually arrives instead of the poster
-         * fallback flashing first.
+         * Long enough that a sweep along a row never queues a full-screen
+         * decode for a card it is only passing over.
          */
         const val FANART_SETTLE_MS = 350L
-
-        /** Just past the prefetcher's own settle, so the focused title's fetch goes first. */
-        const val HERO_NEIGHBOR_SETTLE_MS = 450L
 
         /**
          * The settle for the first card focused after the spotlight.

@@ -73,6 +73,15 @@ data class CardArtwork(
     val releaseDate: String? = null,
     val status: String? = null,
     val tmdbScore: Int? = null,
+    /**
+     * The rest of what Home's hero draws. The artwork lookup's own answer
+     * already carries it, so every card on screen has its hero ready before
+     * focus gets there, without a request of its own.
+     */
+    val logoUrl: String? = null,
+    val overview: String? = null,
+    val genres: List<String> = emptyList(),
+    val runtimeMinutes: Int? = null,
 )
 
 @Serializable

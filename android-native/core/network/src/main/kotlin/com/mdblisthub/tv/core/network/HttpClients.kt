@@ -196,6 +196,19 @@ object HttpClients {
         .build()
 
     /**
+     * [images] for artwork fetched ahead of need, on a connection of its own.
+     *
+     * The image CDN speaks HTTP/2, so everything sharing a pool shares one
+     * socket. Backdrops fetched early are twenty times a poster's size, and
+     * when that socket stalled under them every poster on screen stalled with
+     * it, for seconds. A separate pool is what keeps the two apart.
+     */
+    fun backgroundImages(images: OkHttpClient): OkHttpClient = images.newBuilder()
+        .connectionPool(ConnectionPool(1, KEEP_ALIVE_MINUTES, TimeUnit.MINUTES))
+        .dispatcher(Dispatcher(images.dispatcher.executorService).apply { maxRequestsPerHost = 4 })
+        .build()
+
+    /**
      * OpenSubtitles.com's own API. Its own client, not [addons], because the
      * headers [OpenSubtitlesHeadersInterceptor] attaches carry a personal
      * API key that must never ride along on a request to a third-party

@@ -2,13 +2,14 @@ package com.mdblisthub.tv.core.data.repository
 
 import com.mdblisthub.tv.core.data.CachePolicy
 import com.mdblisthub.tv.core.data.SessionStore
+import com.mdblisthub.tv.core.data.mapper.buildCardArtwork
 import com.mdblisthub.tv.core.data.mapper.buildDetailEntity
 import com.mdblisthub.tv.core.data.mapper.localizedFanartUrl
-import com.mdblisthub.tv.core.data.mapper.localizedPosterPath
-import com.mdblisthub.tv.core.data.mapper.localizedTitle
 import com.mdblisthub.tv.core.data.mapper.localizedTmdbLandscapeUrl
+import com.mdblisthub.tv.core.data.mapper.toCardArtwork
 import com.mdblisthub.tv.core.data.mapper.toDomain
 import com.mdblisthub.tv.core.data.mapper.toEntity
+import com.mdblisthub.tv.core.data.mapper.toHeroDetail
 import com.mdblisthub.tv.core.database.HubDatabase
 import com.mdblisthub.tv.core.model.AppError
 import com.mdblisthub.tv.core.model.Episode
@@ -18,7 +19,6 @@ import com.mdblisthub.tv.core.model.MediaItem
 import com.mdblisthub.tv.core.model.MediaType
 import com.mdblisthub.tv.core.model.orFail
 import com.mdblisthub.tv.core.model.requireOrFail
-import com.mdblisthub.tv.core.model.TmdbImages
 import com.mdblisthub.tv.core.network.ApiConfig
 import com.mdblisthub.tv.core.network.FanartTvApi
 import com.mdblisthub.tv.core.network.MdblistApi
@@ -28,11 +28,19 @@ import com.mdblisthub.tv.core.network.TraktApi
 import com.mdblisthub.tv.core.network.dto.MdbInfoDto
 import com.mdblisthub.tv.core.network.dto.OmdbDto
 import androidx.room.withTransaction
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -43,7 +51,6 @@ import com.mdblisthub.tv.core.data.mapper.RatingsMapper
 import com.mdblisthub.tv.core.network.CatalogTraffic
 import com.mdblisthub.tv.core.network.MdbRatingRequest
 import com.mdblisthub.tv.core.database.entity.MediaDetailEntity
-import kotlin.math.roundToInt
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,7 +75,7 @@ class MediaRepository(
     private val traktApi: TraktApi,
     private val session: SessionStore,
     private val database: HubDatabase,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     private val traffic: CatalogTraffic,
 ) {
     private val mediaDao = database.mediaDao()
@@ -81,6 +88,42 @@ class MediaRepository(
     private val detailFailures = android.util.LruCache<String, Long>(512)
     private val artworkCache = android.util.LruCache<String, CardArtwork>(512)
     private val artworkLocks = Array(128) { Mutex() }
+    private val _localeGeneration = MutableStateFlow(0)
+
+    private class ArtworkWrite(val tmdbId: Int, val type: String, val artwork: CardArtwork, val locale: Int)
+
+    /**
+     * Card art on its way to Room, written in batches.
+     *
+     * Every write to `media` makes every list on screen query and compose
+     * again. One write per card meant doing that dozens of times while a row
+     * was filling in, for a value the card already has in memory — Room only
+     * wants it for the next launch.
+     */
+    private val artworkWrites = ConcurrentLinkedQueue<ArtworkWrite>()
+    private val artworkWriteScheduled = AtomicBoolean(false)
+
+    private fun saveArtworkSoon(write: ArtworkWrite) {
+        artworkWrites += write
+        if (!artworkWriteScheduled.compareAndSet(false, true)) return
+        scope.launch {
+            delay(ARTWORK_WRITE_DELAY_MS)
+            artworkWriteScheduled.set(false)
+            // Art chosen for a language since switched away from stays out.
+            val batch = generateSequence { artworkWrites.poll() }
+                .filter { it.locale == _localeGeneration.value }
+                .toList()
+            runCatching {
+                database.withTransaction {
+                    batch.forEach {
+                        mediaDao.updateArtwork(it.tmdbId, it.type, it.artwork.landscapeUrl, it.artwork.backdropUrl)
+                        mediaDao.updateDetailArtwork(it.tmdbId, it.type, it.artwork.landscapeUrl, it.artwork.backdropUrl)
+                    }
+                }
+            }.onFailure { if (it is CancellationException) throw it }
+        }
+    }
+
     private val imdbToTmdb = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     fun observeHomeRating(item: MediaItem, focused: Boolean): Flow<String?> = homeRatings.observe(item, focused)
@@ -128,12 +171,39 @@ class MediaRepository(
      */
     suspend fun resolveCardArtwork(item: MediaItem): CardArtwork {
         val key = "${ApiConfig.LANGUAGE}:${item.key}"
-        return artworkLocks[key.hashCode().and(Int.MAX_VALUE) % artworkLocks.size].withLock {
+        artworkCache.get(key)?.let { return it }
+        // Off the caller's thread: cards ask from the main one, and sorting
+        // through a title's artwork there cost frames while a row scrolled.
+        return withContext(Dispatchers.Default) { lookUpCardArtwork(key, item) }
+    }
+
+    private suspend fun lookUpCardArtwork(key: String, item: MediaItem): CardArtwork =
+        artworkLocks[key.hashCode().and(Int.MAX_VALUE) % artworkLocks.size].withLock {
             artworkCache.get(key) ?: loadCardArtwork(item).also { artwork ->
                 if (artwork.title != null || artwork.posterUrl != null) artworkCache.put(key, artwork)
             }
         }
-    }
+
+    /**
+     * What Home's hero draws for a title, and nothing else.
+     *
+     * Answered from the lookup the title's own card already made, so a hero
+     * never waits for full hydration. The full detail takes over once it is
+     * in Room; its hero fields normally match, and then nothing is emitted.
+     */
+    fun observeHero(item: MediaItem): Flow<MediaDetail?> = flow {
+        val artwork = resolveCardArtwork(item)
+        val tmdbId = artwork.tmdbId ?: item.tmdbId
+        if (tmdbId <= 0) {
+            emit(null)
+            return@flow
+        }
+        val preview = artwork.toHeroDetail(item, tmdbId)
+        emitAll(
+            mediaDao.observeDetail(tmdbId, item.type.mdblist)
+                .map { full -> full?.toHeroDetail(item) ?: preview },
+        )
+    }.distinctUntilChanged()
 
     private suspend fun loadCardArtwork(item: MediaItem): CardArtwork {
         val resolvedTmdbId = item.tmdbId.takeIf { it > 0 }
@@ -142,19 +212,10 @@ class MediaRepository(
 
         val cached = mediaDao.detail(resolvedTmdbId, item.type.mdblist)
         if (cached != null && cached.fetchedAt >= LOCALIZED_ARTWORK_V1_MS) {
-            return CardArtwork(
-                tmdbId = resolvedTmdbId,
-                imdbId = cached.imdbId,
-                releaseDate = cached.releaseDate,
-                status = cached.status,
-                tmdbScore = cached.ratings.firstOrNull { it.key == "tmdb" }?.score,
-                landscapeUrl = cached.landscapeUrl,
-                backdropUrl = cached.backdropUrl ?: item.backdropUrl,
-                title = cached.title.takeIf { it.isNotBlank() },
-                posterUrl = TmdbImages.upscale(cached.posterUrl),
-            )
+            return cached.toCardArtwork(item.backdropUrl)
         }
 
+        val locale = _localeGeneration.value
         return runCatching {
             val tmdb = tmdbApi.detail(
                 type = item.type.tmdb,
@@ -172,31 +233,13 @@ class MediaRepository(
             } else {
                 null
             }
-            val artwork = CardArtwork(
+            val artwork = buildCardArtwork(
                 tmdbId = resolvedTmdbId,
-                imdbId = tmdb.externalIds?.imdbId,
-                releaseDate = tmdb.date,
-                status = tmdb.status,
-                tmdbScore = (tmdb.voteAverage * 10).roundToInt().takeIf { it > 0 },
+                tmdb = tmdb,
                 landscapeUrl = tmdbLandscape ?: fanartLandscape,
-                backdropUrl = TmdbImages.url(tmdb.backdropPath, TmdbImages.BACKDROP_FANART)
-                    ?: cached?.backdropUrl
-                    ?: item.backdropUrl,
-                title = localizedTitle(tmdb).takeIf { it.isNotBlank() },
-                posterUrl = TmdbImages.url(localizedPosterPath(tmdb), TmdbImages.POSTER_CARD),
+                fallbackBackdropUrl = cached?.backdropUrl ?: item.backdropUrl,
             )
-            mediaDao.updateArtwork(
-                resolvedTmdbId,
-                item.type.mdblist,
-                artwork.landscapeUrl,
-                artwork.backdropUrl,
-            )
-            mediaDao.updateDetailArtwork(
-                resolvedTmdbId,
-                item.type.mdblist,
-                artwork.landscapeUrl,
-                artwork.backdropUrl,
-            )
+            saveArtworkSoon(ArtworkWrite(resolvedTmdbId, item.type.mdblist, artwork, locale))
             artwork
         }.getOrElse {
             if (it is CancellationException) throw it
@@ -223,8 +266,6 @@ class MediaRepository(
         artworkCache.evictAll()
         _localeGeneration.update { it + 1 }
     }
-
-    private val _localeGeneration = MutableStateFlow(0)
 
     /**
      * Bumped after [forgetLocalizedMetadata], so in-memory card caches built
@@ -476,6 +517,9 @@ class MediaRepository(
         mediaDao.upsertEpisodes(season.episodes.map { it.toEntity(showTmdbId, now) })
     }
 }
+
+/** Longer than a row takes to fill, so one write covers it. */
+private const val ARTWORK_WRITE_DELAY_MS = 3_000L
 
 /** Forces pre-fix cached details to choose card artwork again exactly once. */
 /**

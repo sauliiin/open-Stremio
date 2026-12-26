@@ -12,6 +12,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -36,19 +37,24 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -136,6 +142,32 @@ fun SpotlightHero(
     language: String = "en",
 ) {
     val heroHeight = spotlightHeroHeight()
+    val defaultPrimaryFocus = remember { FocusRequester() }
+    val primaryFocus = primaryFocusRequester ?: defaultPrimaryFocus
+    val unusedFocus = remember { FocusRequester() }
+    val loading = item == null
+    var holdsFocusWhileLoading by remember { mutableStateOf(false) }
+
+    // `primaryFocus` is the copy block while the title loads and the first
+    // button afterwards, so an arrival always has somewhere to land here.
+    // Without that the first card below took focus whenever its row loaded
+    // before the hero did.
+    LaunchedEffect(requestInitialFocus) {
+        if (!requestInitialFocus) return@LaunchedEffect
+        repeat(INITIAL_FOCUS_ATTEMPTS) {
+            if (primaryFocus.requestFocus()) {
+                onInitialFocusHandled()
+                return@LaunchedEffect
+            }
+            withFrameNanos { }
+        }
+    }
+
+    // Handed on only if it is still here: a viewer who has already moved down
+    // to a row must not be pulled back up when the title arrives.
+    LaunchedEffect(loading) {
+        if (!loading && holdsFocusWhileLoading) primaryFocus.requestFocus()
+    }
 
     // Keyed on the item, so "Surpreenda-me" restarts the dwell rather than
     // handing the viewer a title that changes again a second later.
@@ -179,7 +211,13 @@ fun SpotlightHero(
                     start = HubDimens.ScreenPaddingHorizontal,
                     end = HubDimens.ScreenPaddingHorizontal,
                     bottom = HERO_COPY_BOTTOM_PADDING,
-                ),
+                )
+                .focusRequester(if (loading) primaryFocus else unusedFocus)
+                .onFocusChanged { holdsFocusWhileLoading = it.isFocused }
+                // Stays focusable until the button has taken over, or focus
+                // would be dropped in the frame between the two.
+                .focusProperties { canFocus = loading || holdsFocusWhileLoading }
+                .focusable(),
         ) {
             if (item == null) {
                 HeroSkeleton()
@@ -213,9 +251,7 @@ fun SpotlightHero(
             SpotlightActions(
                 onOpen = { onOpen(item) },
                 onNext = onNext,
-                requestInitialFocus = requestInitialFocus,
-                onInitialFocusHandled = onInitialFocusHandled,
-                primaryFocusRequester = primaryFocusRequester,
+                primaryFocus = primaryFocus,
             )
         }
     }
@@ -269,6 +305,9 @@ private fun KenBurnsBackdrop(url: String) {
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
+                // One picture and nothing overlapping it, so the fade needs no
+                // screen-sized buffer of its own.
+                compositingStrategy = CompositingStrategy.ModulateAlpha
                 alpha = reveal
                 val scale = pathAt(progress, SCALE_FROM, SCALE_MID, SCALE_TO)
                 scaleX = scale
@@ -365,7 +404,7 @@ private fun HeroVeil() {
     Box(
         Modifier
             .fillMaxSize()
-            .drawWithCache {
+            .bakedVeil { size ->
                 val corner = Brush.radialGradient(
                     0f to background.copy(alpha = 0.60f),
                     0.48f to background.copy(alpha = 0.26f),
@@ -382,11 +421,10 @@ private fun HeroVeil() {
                     0.48f to background.copy(alpha = 0.06f),
                     0.78f to background.copy(alpha = 0.42f),
                     1f to background,
+                    endY = size.height,
                 )
-                onDrawBehind {
-                    drawRect(corner)
-                    drawRect(seam)
-                }
+                drawRect(corner, size = size)
+                drawRect(seam, size = size)
             },
     )
 }
@@ -395,9 +433,7 @@ private fun HeroVeil() {
 @Composable
 private fun SpotlightMeta(item: MediaItem, detail: MediaDetail?, language: String) {
     val genres = remember(item, detail) {
-        (detail?.genres.orEmpty().ifEmpty { item.genres })
-            .filter { it.isNotBlank() }
-            .take(MAX_GENRE_CHIPS)
+        heroGenres(item, detail).take(MAX_GENRE_CHIPS)
     }
     // The full release date once the detail has landed; until then (or when
     // TMDB has none) the card's bare year, so the slot never sits empty.
@@ -486,18 +522,8 @@ private fun SpotlightMeta(item: MediaItem, detail: MediaDetail?, language: Strin
 private fun SpotlightActions(
     onOpen: () -> Unit,
     onNext: () -> Unit,
-    requestInitialFocus: Boolean,
-    onInitialFocusHandled: () -> Unit,
-    primaryFocusRequester: FocusRequester?,
+    primaryFocus: FocusRequester,
 ) {
-    val defaultPrimaryFocus = remember { FocusRequester() }
-    val primaryFocus = primaryFocusRequester ?: defaultPrimaryFocus
-    LaunchedEffect(requestInitialFocus) {
-        if (requestInitialFocus && primaryFocus.requestFocus()) {
-            onInitialFocusHandled()
-        }
-    }
-
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         HeroPill(
             text = stringResource(R.string.home_spotlight_details),
@@ -789,6 +815,9 @@ private val FIRST_SHELF_HEADING_REVEAL = 40.dp
  * fourteen minutes to about nineteen.
  */
 private const val SPOTLIGHT_DWELL_MS = 21_000L
+
+/** Frames the opening focus request is retried for, should the hero not be placed yet. */
+private const val INITIAL_FOCUS_ATTEMPTS = 30
 
 /**
  * One complete camera move. Longer than the dwell on purpose: the crossfade

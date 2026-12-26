@@ -7,7 +7,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -22,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -30,9 +30,11 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -41,6 +43,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -63,7 +66,11 @@ import com.mdblisthub.tv.core.ui.theme.HubColors
 import com.mdblisthub.tv.core.ui.theme.HubDimens
 import com.mdblisthub.tv.core.ui.theme.HubMotion
 import com.mdblisthub.tv.core.ui.theme.HubShapes
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.abs
+
+/** A screenful of posters. */
+private const val CARDS_COMPOSED_AHEAD = 10
 
 /**
  * Keeps the focused card inside the same horizontal safe area as the row
@@ -121,11 +128,30 @@ private class LeadingColumnScroll(
 }
 
 /**
- * Told which cards sit either side of the one just focused in any row, so a
- * screen can ready what it will need for them before the next press. The home
- * screen uses it to warm its hero; the default does nothing.
+ * Lets a screen ready what it draws for a card before focus reaches it. The
+ * home screen uses it for its hero; without one, rows do nothing extra.
  */
-val LocalRowFocusNeighbors = staticCompositionLocalOf<(List<MediaItem>) -> Unit> { {} }
+interface CardWarmup {
+    /** [item] is on screen, focused or not. */
+    fun onVisible(item: MediaItem)
+
+    /** The cards the next press can land on, most likely first. */
+    fun onReachable(items: List<MediaItem>)
+}
+
+val LocalCardWarmup = staticCompositionLocalOf<CardWarmup?> { null }
+
+/**
+ * Where the next press can go from here: in the row being browsed, the card
+ * itself, the two ahead and the one behind; in any other row on screen, just
+ * the card that takes focus when the viewer moves up or down into it.
+ */
+private fun reachableCards(items: List<MediaItem>, index: Int, rowHasFocus: Boolean): List<MediaItem> =
+    if (rowHasFocus) {
+        listOf(index, index + 1, index + 2, index - 1).mapNotNull(items::getOrNull)
+    } else {
+        listOfNotNull(items.getOrNull(index))
+    }
 
 /**
  * The focus style of the themes that pin focus to the first column (Primefly,
@@ -237,7 +263,12 @@ fun MediaRow(
     val lastFocusedIndex = rememberSaveable(items.size) {
         androidx.compose.runtime.mutableIntStateOf(0)
     }
-    val rowListState = rememberLazyListState()
+    // The shelf below is composed ahead while the screen is idle, but by default
+    // only its first two cards are, and all the others then land in the one
+    // frame that brings the shelf in.
+    val rowListState = rememberLazyListState(
+        prefetchStrategy = remember { LazyListPrefetchStrategy(CARDS_COMPOSED_AHEAD) },
+    )
     val firstItemFocusRequester = itemFocusRequesters.firstOrNull()
     LaunchedEffect(requestInitialFocus) {
         if (requestInitialFocus && firstItemFocusRequester?.requestFocus() == true) {
@@ -263,7 +294,7 @@ fun MediaRow(
         }
     }
 
-    val focusNeighbors = LocalRowFocusNeighbors.current
+    val cardWarmup = LocalCardWarmup.current
     val horizontalInsetPx = with(LocalDensity.current) {
         HubDimens.ScreenPaddingHorizontal.toPx()
     }
@@ -406,18 +437,34 @@ fun MediaRow(
             fixedFrameChosen && !isEditMode
         val focusedArtworkWidth = remember { mutableStateOf(HubDimens.PosterWidth) }
         var rowHasFocus by remember { mutableStateOf(false) }
+        if (cardWarmup != null) {
+            val currentItems by rememberUpdatedState(items)
+            // Through `snapshotFlow`, so that moving focus does not recompose
+            // the whole row just to announce where it went.
+            LaunchedEffect(cardWarmup, lastFocusedIndex) {
+                snapshotFlow { reachableCards(currentItems, lastFocusedIndex.intValue, rowHasFocus) }
+                    .distinctUntilChanged { old, new -> old.map { it.key } == new.map { it.key } }
+                    .collect(cardWarmup::onReachable)
+            }
+        }
         val frameAlpha by animateFloatAsState(
             targetValue = if (fixedFocusFrame && rowHasFocus) 1f else 0f,
             animationSpec = tween(HubMotion.Focus, easing = HubMotion.StandardEasing),
             label = "fixed-focus-frame-alpha",
         )
 
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // The window's width rather than `BoxWithConstraints`: that composes its
+        // content only once measured, which hides the cards from the prefetch
+        // and puts the whole shelf back into a single frame.
+        val windowWidth = with(LocalDensity.current) {
+            LocalWindowInfo.current.containerSize.width.toDp()
+        }
+        Box(Modifier.fillMaxWidth()) {
             // Without room past the last card the list stops scrolling before the
             // final few can reach the first column, and focus would walk out of
             // the frame. Enough trailing space for the last card to sit in it.
             val trailingPadding = if (fixedFocusFrame) {
-                (maxWidth - HubDimens.ScreenPaddingHorizontal - HubDimens.PosterWidth)
+                (windowWidth - HubDimens.ScreenPaddingHorizontal - HubDimens.PosterWidth)
                     .coerceAtLeast(HubDimens.ScreenPaddingHorizontal)
             } else {
                 HubDimens.ScreenPaddingHorizontal
@@ -443,6 +490,9 @@ fun MediaRow(
                         },
                 ) {
                     itemsIndexed(items, key = key) { index, item ->
+                        if (cardWarmup != null) {
+                            LaunchedEffect(cardWarmup, item.key) { cardWarmup.onVisible(item) }
+                        }
                         PosterCard(
                             item = item,
                             // The first item is the initial screen entry target;
@@ -454,9 +504,6 @@ fun MediaRow(
                             onFocused = { focused ->
                                 lastFocusedIndex.intValue = index
                                 onItemFocusedIndexed?.invoke(index, focused) ?: onItemFocused(focused)
-                                focusNeighbors(
-                                    listOfNotNull(items.getOrNull(index + 1), items.getOrNull(index - 1)),
-                                )
                             },
                             progressPercent = progressPercent?.invoke(index, item),
                             isWatched = isWatched?.invoke(index, item) ?: false,

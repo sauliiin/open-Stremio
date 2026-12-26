@@ -3,7 +3,6 @@ package com.mdblisthub.tv.ui.intro
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -11,12 +10,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
@@ -29,12 +23,16 @@ import androidx.media3.ui.PlayerView
 import com.mdblisthub.tv.R
 import kotlinx.coroutines.delay
 
-/** Full-screen, one-shot opening video shown over the app while it starts. */
+/**
+ * Full-screen, one-shot opening video shown over the app while it starts.
+ *
+ * It never takes focus: the screen underneath settles its own while it is
+ * covered, and `MainActivity` keeps the remote out meanwhile.
+ */
 @OptIn(UnstableApi::class)
 @Composable
 fun IntroScreen(onFinished: () -> Unit) {
     val context = LocalContext.current
-    val focusRequester = remember { FocusRequester() }
     val player = remember {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(
@@ -49,10 +47,6 @@ fun IntroScreen(onFinished: () -> Unit) {
     }
 
     BackHandler(onBack = onFinished)
-
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
-    }
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
@@ -79,10 +73,7 @@ fun IntroScreen(onFinished: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
-            .focusRequester(focusRequester)
-            .onPreviewKeyEvent { event -> event.key != Key.Back }
-            .focusable(),
+            .background(Color.Black),
     ) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),

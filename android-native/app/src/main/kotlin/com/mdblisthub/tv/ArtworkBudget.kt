@@ -22,9 +22,13 @@ internal class ArtworkBudget(context: Context) {
     val warmConcurrency: Int
         get() = when {
             playing -> 0
-            lowRam || SystemClock.elapsedRealtime() < constrainedUntil -> 4
+            constrained -> 4
             else -> 12
         }
+
+    /** Low on memory, or dropping frames: warm less, and decode nothing early. */
+    val constrained: Boolean
+        get() = lowRam || SystemClock.elapsedRealtime() < constrainedUntil
 
     fun reduceWarmup() {
         constrainedUntil = SystemClock.elapsedRealtime() + 10_000

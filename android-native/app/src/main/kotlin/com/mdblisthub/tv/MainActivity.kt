@@ -17,6 +17,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.edit
@@ -119,9 +121,20 @@ class MainActivity : ComponentActivity() {
                 // Activity separately is what keeps both facts available:
                 // strings come from the locale context, windows from here.
                 LocalHostActivity provides activity,
+                LocalIntroPlaying provides introVisible,
             ) {
                 HubTheme {
-                    Box {
+                    // Keeps the remote away from the screen under the opening
+                    // video. Blocked here rather than by giving the video the
+                    // focus: the two would then trade it back and forth while
+                    // Home loads, and whatever card Home happened to have
+                    // ready would inherit it when the video left. System keys
+                    // go through: volume, and Back, which skips the video.
+                    Box(
+                        Modifier.onPreviewKeyEvent { event ->
+                            introVisible && !event.nativeKeyEvent.isSystem
+                        },
+                    ) {
                         HubNavHost(graph = graph)
                         AppUpdateOverlay(manager = appUpdateManager)
                         if (introVisible) {
