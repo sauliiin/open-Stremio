@@ -313,8 +313,8 @@ class UiPreferencesStore(context: Context) {
      * and this is an opt-in for viewers who want that told at a glance across
      * a whole season grid instead.
      *
-     * On API 31+ a Gaussian blur is used; older devices fall back to reduced
-     * opacity for the same visual signal at no extra cost.
+     * On API 31+ the blur is the platform's; older devices draw a copy
+     * blurred in software.
      */
     val dimUnwatchedEpisodes: Flow<Boolean> = store.data.map { prefs ->
         prefs[KEY_DIM_UNWATCHED_EPISODES] ?: false

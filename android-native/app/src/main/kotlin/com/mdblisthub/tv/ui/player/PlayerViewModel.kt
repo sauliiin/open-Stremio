@@ -223,6 +223,7 @@ class PlayerViewModel(
         }
         viewModelScope.launch { reportPlaybackToMdblist() }
         viewModelScope.launch { keepHintCurrent() }
+        viewModelScope.launch { retryNextEpisodeNearEnd() }
     }
 
     /**
@@ -498,11 +499,14 @@ class PlayerViewModel(
     }
 
     /** Uses real metadata order, including the first populated later season. */
-    private suspend fun findNextEpisode(detail: MediaDetail?): NextEpisodeTarget? {
+    private suspend fun findNextEpisode(
+        detail: MediaDetail?,
+        refresh: Boolean = false,
+    ): NextEpisodeTarget? {
         val currentSeason = season ?: return null
         val currentEpisode = episode ?: return null
 
-        graph.media.ensureEpisodes(tmdbId, currentSeason)
+        graph.media.ensureEpisodes(tmdbId, currentSeason, force = refresh)
         nextEpisodeAfter(
             episodes = graph.media.observeEpisodes(tmdbId, currentSeason).first(),
             currentEpisode = currentEpisode,
@@ -515,13 +519,29 @@ class PlayerViewModel(
             .sortedBy { it.seasonNumber }
 
         for (laterSeason in laterSeasons) {
-            graph.media.ensureEpisodes(tmdbId, laterSeason.seasonNumber)
+            graph.media.ensureEpisodes(tmdbId, laterSeason.seasonNumber, force = refresh)
             graph.media.observeEpisodes(tmdbId, laterSeason.seasonNumber)
                 .first()
                 .minByOrNull { it.episodeNumber }
                 ?.let { return it.toNextEpisodeTarget() }
         }
         return null
+    }
+
+    /**
+     * Asks once more for the next episode if the lookup at the start came back
+     * empty. That one runs while the sources are being resolved, and a failed
+     * request there — or an episode list cached before the next one was
+     * published — otherwise left the whole episode without a next-episode card.
+     */
+    private suspend fun retryNextEpisodeNearEnd() {
+        if (type != MediaType.SHOW || season == null || episode == null) return
+        controller.position.first { it.progress >= NEXT_EPISODE_RETRY_PROGRESS }
+        if (_ui.value.nextEpisode != null) return
+
+        graph.media.ensureCompleteDetail(type, tmdbId)
+        val next = findNextEpisode(graph.media.cachedDetail(type, tmdbId), refresh = true) ?: return
+        _ui.update { it.copy(nextEpisode = next) }
     }
 
     /**
@@ -767,6 +787,9 @@ class PlayerViewModel(
  * write never competes with playback.
  */
 private const val HINT_SAVE_INTERVAL_MS = 30_000L
+
+/** Late enough to be a last check, early enough to answer before the credits. */
+private const val NEXT_EPISODE_RETRY_PROGRESS = 0.8f
 
 /** Saved progress past which a watched film restarts instead of resuming. */
 private const val REWATCH_THRESHOLD_PERCENT = 90f

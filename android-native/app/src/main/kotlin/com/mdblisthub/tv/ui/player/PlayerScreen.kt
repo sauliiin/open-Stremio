@@ -330,6 +330,7 @@ fun PlayerScreen(
                 alreadyTriggered = nextPromptTriggered,
                 positionMs = position.positionMs,
                 creditsStartMs = creditsStartMs,
+                durationMs = position.durationMs,
             )
         ) {
             playNextAtCountdownEnd = true
@@ -755,7 +756,10 @@ fun PlayerScreen(
         // `canShowVideo` deliberately excludes ENDED — without a veil here the
         // OSD (which does too) simply disappears the moment a film finishes,
         // leaving a black screen with no visible way off it.
-        if (playback.phase == PlaybackPhase.ENDED) {
+        //
+        // It waits for the next-episode card, which can outlive the file, so
+        // the two never compete for focus.
+        if (playback.phase == PlaybackPhase.ENDED && !nextPromptVisible) {
             FailureVeil(
                 backdropUrl = ui.backdropUrl,
                 title = stringResource(R.string.player_ended_title),
@@ -1092,6 +1096,11 @@ private fun NextEpisodePrompt(
  * Whether the next-episode card should slide in now: at the start of the
  * credits when [creditsStartMs] knows where that is, at [AUTO_NEXT_THRESHOLD]
  * of the runtime otherwise.
+ *
+ * Credits timed on a slightly longer cut can start in this file's last moments,
+ * so the final countdown's worth of runtime always offers the card. So does the
+ * end itself: a seek to the end, or a file whose length was never known, gets
+ * there without passing any of the marks above.
  */
 internal fun shouldOfferNextEpisode(
     enabled: Boolean,
@@ -1101,9 +1110,14 @@ internal fun shouldOfferNextEpisode(
     alreadyTriggered: Boolean,
     positionMs: Long = 0,
     creditsStartMs: Long? = null,
+    durationMs: Long = 0,
 ): Boolean {
-    if (!enabled || !hasNextEpisode || alreadyTriggered || phase != PlaybackPhase.PLAYING) return false
-    return if (creditsStartMs != null) positionMs >= creditsStartMs else progress >= AUTO_NEXT_THRESHOLD
+    if (!enabled || !hasNextEpisode || alreadyTriggered) return false
+    if (phase == PlaybackPhase.ENDED) return true
+    if (phase != PlaybackPhase.PLAYING) return false
+    if (creditsStartMs == null) return progress >= AUTO_NEXT_THRESHOLD
+    return positionMs >= creditsStartMs ||
+        (durationMs > 0 && durationMs - positionMs <= AUTO_NEXT_COUNTDOWN_MS)
 }
 
 /**

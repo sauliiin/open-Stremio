@@ -82,6 +82,8 @@ import androidx.tv.material3.Text
 import androidx.compose.ui.res.stringResource
 import com.mdblisthub.tv.R
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.transformations
 import com.mdblisthub.tv.core.data.DataGraph
 import com.mdblisthub.tv.core.model.CastMember
 import com.mdblisthub.tv.core.model.Episode
@@ -99,6 +101,7 @@ import com.mdblisthub.tv.core.ui.component.HubSpinner
 import com.mdblisthub.tv.core.ui.component.LoadingScreen
 import com.mdblisthub.tv.core.ui.component.MediaRow
 import com.mdblisthub.tv.core.ui.component.RatingBadges
+import com.mdblisthub.tv.core.ui.component.SoftwareBlurTransformation
 import com.mdblisthub.tv.core.ui.theme.HubColors
 import com.mdblisthub.tv.core.ui.theme.HubDimens
 import com.mdblisthub.tv.core.ui.theme.HubEffects
@@ -757,9 +760,9 @@ private fun EpisodeRow(
                 // Focus lifts the blur back to sharp — same as the mobile app —
                 // so checking an unwatched episode never costs an extra click.
                 //
-                // Modifier.blur() is only available on API 31+; on older devices
-                // we fall back to reduced alpha which achieves a similar visual
-                // signal at minimal cost.
+                // Modifier.blur() does nothing below API 31, so older devices
+                // (the Fire TV sticks) get a pre-blurred copy drawn in place
+                // of the still instead — see [SoftwareBlurTransformation].
                 val blurActive = dimUnwatched && !watched && !focused
 
                 val episodeShape = RoundedCornerShape(HubShapes.Card)
@@ -780,23 +783,40 @@ private fun EpisodeRow(
                 ) {
                     Box {
                         episode.stillUrl?.let {
+                        val stillModifier = Modifier
+                            .fillMaxWidth()
+                            .height(132.dp)
+                            .clip(RoundedCornerShape(8.dp))
                         AsyncImage(
                             model = it,
                             contentDescription = episode.name,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(132.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                            modifier = stillModifier
                                 .then(
                                     when {
                                         !blurActive -> Modifier
                                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
                                             Modifier.blur(UNWATCHED_BLUR_RADIUS)
-                                        else -> Modifier.alpha(UNWATCHED_ALPHA_FALLBACK)
+                                        // Kept loaded but unseen, so focus can
+                                        // reveal it without a reload.
+                                        else -> Modifier.alpha(0f)
                                     }
                                 ),
                         )
+                        if (blurActive && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                            val context = LocalContext.current
+                            AsyncImage(
+                                model = remember(it, context) {
+                                    ImageRequest.Builder(context)
+                                        .data(it)
+                                        .transformations(SoftwareBlurTransformation())
+                                        .build()
+                                },
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = stillModifier,
+                            )
+                        }
                     }
                         if (watched) {
                             com.mdblisthub.tv.core.ui.component.WatchedBadge(
@@ -850,13 +870,6 @@ private fun <T> episodeFocusTween(): FiniteAnimationSpec<T> =
 
 /** Gaussian blur radius applied to unwatched stills on API 31+ — see [EpisodeRow]. */
 private val UNWATCHED_BLUR_RADIUS = 6.dp
-
-/**
- * Alpha fallback for devices below API 31 that cannot run [Modifier.blur].
- * Achieves the same "this is still to watch" signal without blurring.
- */
-private const val UNWATCHED_ALPHA_FALLBACK = 0.45f
-
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

@@ -36,6 +36,13 @@ class NextEpisodeTest {
         assertFalse(offer(phase = PlaybackPhase.PAUSED))
     }
 
+    @Test
+    fun `offers at the end of the file when nothing did before`() {
+        assertTrue(offer(progress = 0f, phase = PlaybackPhase.ENDED))
+        assertFalse(offer(phase = PlaybackPhase.ENDED, alreadyTriggered = true))
+        assertFalse(offer(phase = PlaybackPhase.ENDED, hasNextEpisode = false))
+    }
+
     private fun offer(
         progress: Float = 0.93f,
         hasNextEpisode: Boolean = true,

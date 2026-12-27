@@ -66,6 +66,13 @@ class SkipSegmentTest {
         assertTrue(offer(positionMs = 1_000_000, progress = 0.80f, creditsStartMs = 1_000_000))
     }
 
+    @Test
+    fun `next episode card does not wait for credits timed past the last seconds`() {
+        val late = duration - 2_000
+        assertFalse(offer(positionMs = duration - 10_001, progress = 0.99f, creditsStartMs = late))
+        assertTrue(offer(positionMs = duration - 10_000, progress = 0.99f, creditsStartMs = late))
+    }
+
     private fun offer(positionMs: Long, progress: Float, creditsStartMs: Long?) =
         shouldOfferNextEpisode(
             enabled = true,
@@ -75,5 +82,6 @@ class SkipSegmentTest {
             alreadyTriggered = false,
             positionMs = positionMs,
             creditsStartMs = creditsStartMs,
+            durationMs = duration,
         )
 }
